@@ -115,7 +115,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         if event::poll(Duration::from_millis(100))? {
             if let Event::Key(key) = event::read()? {
                 match key.code {
-                    KeyCode::Char('q') => break,
+                    KeyCode::Char('q') | KeyCode::Char('Q') | KeyCode::Esc => break,
                     KeyCode::Up => app.file_explorer.move_selection(-1),
                     KeyCode::Down => app.file_explorer.move_selection(1),
                     KeyCode::Enter => app.file_explorer.enter(),
