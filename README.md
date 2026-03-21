@@ -73,8 +73,29 @@ To build a macOS installer package and wrap it in a `dmg`:
 
 That script builds the release binary, packages a CLI installer, and creates:
 
-- `target/installer/amsdash-0.1.0.pkg`
-- `target/installer/amsdash-0.1.0.dmg`
+- `target/installer/amsdash-<version>.<timestamp>.pkg`
+- `target/installer/amsdash-<version>.<timestamp>.dmg`
+- `target/installer/amsdash-latest.pkg`
+- `target/installer/amsdash-latest.dmg`
+
+To rebuild and reinstall locally in one step:
+
+```bash
+./scripts/reinstall_local.sh
+```
+
+That script:
+
+- builds a fresh timestamped installer
+- removes the current local install from `/usr/local/bin/amsdash` and `/usr/local/lib/amsdash`
+- forgets the local package receipt `local.amsdash.cli`
+- installs the newly built `target/installer/amsdash-latest.pkg`
+
+To remove the local install without reinstalling:
+
+```bash
+./scripts/uninstall_local.sh
+```
 
 Open the `dmg`, run the `.pkg`, then open a new terminal and run:
 
