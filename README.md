@@ -104,7 +104,6 @@ Recommended filenames:
 
 Ready-to-uncomment placeholder block:
 
-```md
 ## Screenshots
 
 ![Main dashboard](docs/media/dashboard-main.png)
@@ -116,7 +115,6 @@ Ready-to-uncomment placeholder block:
 ## Demo
 
 ![Animated demo](docs/media/amsdash-demo.gif)
-```
 
 ## Data Notes
 
