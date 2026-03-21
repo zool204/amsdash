@@ -31,7 +31,8 @@ use amsdash::data_sources::{
     MortgageDeal, SpaceData, StockCard, TeamDetail, TeamSeasonMatch, TeamTableRow,
     fetch_article_detail, fetch_cricket_feed, fetch_economy_feed, fetch_f1_feed,
     fetch_f1_participant_detail, fetch_f1_race_detail, fetch_football, fetch_headlines_feed,
-    fetch_iss_telemetry, fetch_markets, fetch_match_detail, fetch_space_feed, fetch_team_detail,
+    fetch_iss_orbit, fetch_iss_telemetry, fetch_markets, fetch_match_detail, fetch_space_feed,
+    fetch_team_detail,
 };
 use amsdash::detail_text::{
     f1_classification_lines, f1_participant_detail_lines, f1_qualifying_lines,
@@ -43,9 +44,12 @@ use amsdash::space_map::{
 use amsdash::ui_helpers::{centered_rect, loading_bar, loading_status, pad_column, trim_label};
 
 const REFRESH_INTERVAL: Duration = Duration::from_secs(3600);
-const ISS_DETAIL_REFRESH_INTERVAL: Duration = Duration::from_secs(5);
+const ISS_DETAIL_REFRESH_INTERVAL: Duration = Duration::from_secs(30);
+const ISS_ORBIT_REFRESH_INTERVAL: Duration = Duration::from_secs(300);
 const TICK_RATE: Duration = Duration::from_millis(120);
 const TEAM_PREFETCH_CONCURRENCY: usize = 2;
+const TEAM_PREFETCH_REQUEST_SPACING: Duration = Duration::from_millis(1000);
+const MANUAL_REFRESH_COOLDOWN: Duration = Duration::from_secs(15);
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Pane {
@@ -142,6 +146,7 @@ enum WorkerMessage {
         result: Result<F1ParticipantDetail, String>,
     },
     IssTelemetry(Result<SpaceData, String>),
+    IssOrbit(Result<Vec<(f64, f64)>, String>),
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -396,6 +401,7 @@ struct App {
     economy_in_flight: bool,
     f1_in_flight: bool,
     iss_refresh_in_flight: bool,
+    iss_orbit_refresh_in_flight: bool,
     team_detail_in_flight: bool,
     article_in_flight: bool,
     match_detail_in_flight: bool,
@@ -409,7 +415,10 @@ struct App {
     economy_loaded: bool,
     f1_loaded: bool,
     last_refresh_started: Option<Instant>,
+    last_manual_refresh_started: Option<Instant>,
     last_iss_refresh_started: Option<Instant>,
+    last_iss_orbit_refresh_started: Option<Instant>,
+    next_team_prefetch_allowed_at: Option<Instant>,
     animation_tick: usize,
     league_initialized: bool,
     status: String,
@@ -468,6 +477,7 @@ impl App {
             economy_in_flight: false,
             f1_in_flight: false,
             iss_refresh_in_flight: false,
+            iss_orbit_refresh_in_flight: false,
             team_detail_in_flight: false,
             article_in_flight: false,
             match_detail_in_flight: false,
@@ -481,7 +491,10 @@ impl App {
             economy_loaded: false,
             f1_loaded: false,
             last_refresh_started: None,
+            last_manual_refresh_started: None,
             last_iss_refresh_started: None,
+            last_iss_orbit_refresh_started: None,
+            next_team_prefetch_allowed_at: None,
             animation_tick: 0,
             league_initialized: false,
             status: "Booting dashboard...".to_string(),
@@ -501,6 +514,7 @@ impl App {
         self.spawn_economy_refresh();
         self.spawn_f1_refresh();
         self.spawn_iss_refresh();
+        self.spawn_iss_orbit_refresh();
     }
 
     fn spawn_markets_refresh(&mut self) {
@@ -597,6 +611,19 @@ impl App {
         thread::spawn(move || {
             let result = fetch_iss_telemetry();
             let _ = tx.send(WorkerMessage::IssTelemetry(result));
+        });
+    }
+
+    fn spawn_iss_orbit_refresh(&mut self) {
+        if self.iss_orbit_refresh_in_flight {
+            return;
+        }
+        self.iss_orbit_refresh_in_flight = true;
+        self.last_iss_orbit_refresh_started = Some(Instant::now());
+        let tx = self.tx.clone();
+        thread::spawn(move || {
+            let result = fetch_iss_orbit();
+            let _ = tx.send(WorkerMessage::IssOrbit(result));
         });
     }
 
@@ -734,6 +761,14 @@ impl App {
     }
 
     fn pump_team_prefetch_queue(&mut self) {
+        let now = Instant::now();
+        if matches!(
+            self.next_team_prefetch_allowed_at,
+            Some(next_allowed_at) if now < next_allowed_at
+        ) {
+            return;
+        }
+
         while self.team_fetch_in_flight.len() < TEAM_PREFETCH_CONCURRENCY {
             let Some((team_slug, team_name)) = self.team_prefetch_queue.pop_front() else {
                 break;
@@ -745,11 +780,15 @@ impl App {
                 continue;
             }
             self.spawn_team_fetch(team_slug, team_name);
+            self.next_team_prefetch_allowed_at =
+                Some(Instant::now() + TEAM_PREFETCH_REQUEST_SPACING);
+            break;
         }
     }
 
     fn prefetch_league_team_details(&mut self, teams: Vec<TeamTableRow>) {
         self.team_prefetch_queue.clear();
+        self.next_team_prefetch_allowed_at = None;
         for team in teams {
             if team.team_slug.is_empty() || self.team_detail_cache.contains_key(&team.team_slug) {
                 continue;
@@ -958,6 +997,31 @@ impl App {
             "Back on the main board. News: {}. Team: {}.",
             self.selected_news_title(),
             self.selected_team_name()
+        );
+    }
+
+    fn request_manual_refresh(&mut self, close_view: bool) {
+        if let Some(last_started) = self.last_manual_refresh_started {
+            let elapsed = last_started.elapsed();
+            if elapsed < MANUAL_REFRESH_COOLDOWN {
+                let seconds_remaining =
+                    cooldown_seconds(MANUAL_REFRESH_COOLDOWN.saturating_sub(elapsed));
+                self.status = format!(
+                    "Refresh cooling down for another {seconds_remaining}s so we stay gentle with upstream feeds."
+                );
+                return;
+            }
+        }
+
+        if close_view {
+            self.close_base_view();
+        }
+
+        self.last_manual_refresh_started = Some(Instant::now());
+        self.spawn_all_refreshes();
+        self.status = format!(
+            "Manual refresh started. Next manual refresh available in {}s.",
+            cooldown_seconds(MANUAL_REFRESH_COOLDOWN)
         );
     }
 
@@ -1201,7 +1265,12 @@ impl App {
                         self.dashboard.space.velocity_kmh = space.velocity_kmh;
                         self.dashboard.space.visibility = space.visibility;
                         self.dashboard.space.footprint_km = space.footprint_km;
-                        self.dashboard.space.track_points = space.track_points;
+                    }
+                }
+                WorkerMessage::IssOrbit(result) => {
+                    self.iss_orbit_refresh_in_flight = false;
+                    if let Ok(track_points) = result {
+                        self.dashboard.space.track_points = track_points;
                     }
                 }
             }
@@ -1211,6 +1280,7 @@ impl App {
     fn on_tick(&mut self) {
         self.animation_tick = self.animation_tick.wrapping_add(1);
         self.handle_worker_messages();
+        self.pump_team_prefetch_queue();
 
         let should_refresh = match self.last_refresh_started {
             Some(last) => last.elapsed() >= REFRESH_INTERVAL,
@@ -1227,6 +1297,15 @@ impl App {
             };
         if should_refresh_iss {
             self.spawn_iss_refresh();
+        }
+
+        let should_refresh_iss_orbit = matches!(self.view, View::SpaceDetail)
+            && match self.last_iss_orbit_refresh_started {
+                Some(last) => last.elapsed() >= ISS_ORBIT_REFRESH_INTERVAL,
+                None => true,
+            };
+        if should_refresh_iss_orbit {
+            self.spawn_iss_orbit_refresh();
         }
     }
 
@@ -1512,7 +1591,9 @@ impl App {
             Pane::Space => {
                 self.view = View::SpaceDetail;
                 self.last_iss_refresh_started = None;
+                self.last_iss_orbit_refresh_started = None;
                 self.spawn_iss_refresh();
+                self.spawn_iss_orbit_refresh();
                 self.status = format!(
                     "Space detail open. Selected story: {}.",
                     self.selected_space_title()
@@ -1629,7 +1710,7 @@ fn run_app(
                     KeyCode::Esc | KeyCode::Backspace | KeyCode::Char('b') => {
                         app.close_modal();
                     }
-                    KeyCode::Char('r') => app.spawn_all_refreshes(),
+                    KeyCode::Char('r') => app.request_manual_refresh(false),
                     _ => {}
                 },
                 Some(ModalView::MatchDetail) => match key.code {
@@ -1639,7 +1720,7 @@ fn run_app(
                     KeyCode::Esc | KeyCode::Backspace | KeyCode::Char('b') => {
                         app.close_modal();
                     }
-                    KeyCode::Char('r') => app.spawn_all_refreshes(),
+                    KeyCode::Char('r') => app.request_manual_refresh(false),
                     _ => {}
                 },
                 Some(ModalView::F1RaceDetail) => match key.code {
@@ -1649,7 +1730,7 @@ fn run_app(
                     KeyCode::Esc | KeyCode::Backspace | KeyCode::Char('b') => {
                         app.close_modal();
                     }
-                    KeyCode::Char('r') => app.spawn_all_refreshes(),
+                    KeyCode::Char('r') => app.request_manual_refresh(false),
                     _ => {}
                 },
                 Some(ModalView::F1ParticipantDetail) => match key.code {
@@ -1662,7 +1743,7 @@ fn run_app(
                     KeyCode::Esc | KeyCode::Backspace | KeyCode::Char('b') => {
                         app.close_modal();
                     }
-                    KeyCode::Char('r') => app.spawn_all_refreshes(),
+                    KeyCode::Char('r') => app.request_manual_refresh(false),
                     _ => {}
                 },
                 None => match app.view {
@@ -1678,7 +1759,7 @@ fn run_app(
                         KeyCode::Char('6') => app.focus = Pane::F1,
                         KeyCode::Char('7') => app.focus = Pane::Space,
                         KeyCode::Char('8') => app.focus = Pane::Economy,
-                        KeyCode::Char('r') => app.spawn_all_refreshes(),
+                        KeyCode::Char('r') => app.request_manual_refresh(false),
                         KeyCode::Char('[') if app.focus == Pane::Stocks => {
                             app.cycle_market_range(-1)
                         }
@@ -1795,8 +1876,7 @@ fn run_app(
                                 app.close_base_view()
                             }
                             KeyCode::Char('r') => {
-                                app.close_base_view();
-                                app.spawn_all_refreshes();
+                                app.request_manual_refresh(true);
                             }
                             _ => {}
                         }
@@ -1837,6 +1917,11 @@ fn render(frame: &mut Frame<'_>, app: &App) {
     }
 
     render_footer(frame, app, layout[1]);
+}
+
+fn cooldown_seconds(duration: Duration) -> u64 {
+    let millis = duration.as_millis() as u64;
+    millis.div_ceil(1000).max(1)
 }
 
 fn render_dashboard(frame: &mut Frame<'_>, app: &App, area: Rect) {
@@ -3315,10 +3400,10 @@ fn render_space_detail_overlay(frame: &mut Frame<'_>, app: &App, area: Rect) {
         ),
         Style::default().fg(Color::DarkGray),
     ))];
-    if app.iss_refresh_in_flight && space.track_points.is_empty() {
+    if app.iss_orbit_refresh_in_flight && space.track_points.is_empty() {
         footer_lines.push(Line::from(vec![
             Span::styled(
-                "Loading orbital path... ",
+                "Loading orbital path snapshot... ",
                 Style::default().fg(Color::White),
             ),
             Span::styled(
@@ -3328,7 +3413,7 @@ fn render_space_detail_overlay(frame: &mut Frame<'_>, app: &App, area: Rect) {
         ]));
     } else {
         footer_lines.push(Line::from(Span::styled(
-            "Orbital path loaded from sampled ISS positions around the current fix.",
+            "The live marker refreshes every 30 seconds. The orbital path snapshot refreshes every 5 minutes.",
             Style::default().fg(Color::Gray),
         )));
     }

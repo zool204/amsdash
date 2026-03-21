@@ -9,7 +9,8 @@ use super::models::{
 use super::parsers::{
     parse_article_detail, parse_cricket_feed, parse_economy_feed, parse_f1_feed,
     parse_f1_participant_detail, parse_f1_race_detail, parse_football_feed, parse_headlines_feed,
-    parse_markets, parse_match_detail, parse_space_feed, parse_space_telemetry, parse_team_detail,
+    parse_iss_orbit, parse_markets, parse_match_detail, parse_space_feed, parse_space_telemetry,
+    parse_team_detail,
 };
 
 pub fn fetch_markets() -> Result<Vec<MarketSnapshot>, String> {
@@ -77,8 +78,13 @@ pub fn fetch_match_detail(match_path: &str) -> Result<MatchDetail, String> {
 }
 
 pub fn fetch_iss_telemetry() -> Result<SpaceData, String> {
-    let output = run_helper(["iss"])?;
+    let output = run_helper(["isslive"])?;
     parse_space_telemetry(&output)
+}
+
+pub fn fetch_iss_orbit() -> Result<Vec<(f64, f64)>, String> {
+    let output = run_helper(["issorbit"])?;
+    parse_iss_orbit(&output)
 }
 
 fn run_helper<const N: usize>(args: [&str; N]) -> Result<String, String> {

@@ -657,9 +657,35 @@ pub(super) fn parse_space_telemetry(payload: &str) -> Result<SpaceData, String> 
     }
 }
 
+pub(super) fn parse_iss_orbit(payload: &str) -> Result<Vec<(f64, f64)>, String> {
+    let mut track_points = Vec::new();
+
+    for raw_line in payload.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let fields: Vec<&str> = line.split('|').collect();
+        if fields.first().copied().unwrap_or_default() == "SPACEPOINT" && fields.len() >= 3 {
+            let lon = fields[1].parse().unwrap_or_default();
+            let lat = fields[2].parse().unwrap_or_default();
+            track_points.push((lon, lat));
+        }
+    }
+
+    if track_points.is_empty() {
+        Err("iss orbit response was incomplete".to_string())
+    } else {
+        Ok(track_points)
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{parse_f1_feed, parse_match_detail, parse_space_telemetry, parse_team_detail};
+    use super::{
+        parse_f1_feed, parse_iss_orbit, parse_match_detail, parse_space_telemetry,
+        parse_team_detail,
+    };
 
     #[test]
     fn parses_f1_feed_with_results_and_upcoming() {
@@ -721,5 +747,16 @@ SPACEPOINT|1.0|52.0\n";
         let data = parse_space_telemetry(payload).expect("iss telemetry parsed");
         assert_eq!(data.track_points.len(), 2);
         assert_eq!(data.track_points[0], (-0.1, 51.5));
+    }
+
+    #[test]
+    fn parses_iss_orbit_points_only() {
+        let payload = "\
+SPACEPOINT|-0.1|51.5\n\
+SPACEPOINT|1.0|52.0\n";
+
+        let points = parse_iss_orbit(payload).expect("iss orbit parsed");
+        assert_eq!(points.len(), 2);
+        assert_eq!(points[1], (1.0, 52.0));
     }
 }

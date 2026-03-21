@@ -13,6 +13,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
+from typing import Any
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
 from pathlib import Path
@@ -74,7 +75,7 @@ def fetch_text(url: str) -> str:
         raise
 
 
-def fetch_json(url: str) -> dict:
+def fetch_json(url: str) -> Any:
     last_error: Exception | None = None
     for attempt in range(3):
         try:
@@ -85,10 +86,7 @@ def fetch_json(url: str) -> dict:
             if text.startswith("<"):
                 preview = safe(text[:120]) or "HTML document"
                 raise ValueError(f"non-JSON response from {url}: {preview}")
-            data = json.loads(text)
-            if not isinstance(data, dict):
-                raise ValueError(f"unexpected JSON payload from {url}")
-            return data
+            return json.loads(text)
         except (json.JSONDecodeError, ValueError) as error:
             last_error = error
             if attempt == 2:
@@ -579,12 +577,14 @@ def fetch_mortgage_deals() -> list[MortgageDeal]:
     return deals
 
 
-def fetch_space_data() -> tuple[str, float, float, float, float, str, float]:
+def fetch_space_data() -> tuple[int, str, float, float, float, float, str, float]:
     payload = fetch_json("https://api.wheretheiss.at/v1/satellites/25544")
-    timestamp = datetime.fromtimestamp(payload.get("timestamp", 0), tz=timezone.utc).strftime(
+    timestamp_value = int(payload.get("timestamp") or 0)
+    timestamp = datetime.fromtimestamp(timestamp_value, tz=timezone.utc).strftime(
         "%Y-%m-%d %H:%M GMT"
     )
     return (
+        timestamp_value,
         safe(timestamp),
         float(payload.get("latitude") or 0.0),
         float(payload.get("longitude") or 0.0),
@@ -1545,7 +1545,7 @@ def print_cricket_feed() -> None:
 
 def print_space_feed() -> None:
     try:
-        timestamp, lat, lon, altitude, velocity, visibility, footprint = fetch_space_data()
+        _, timestamp, lat, lon, altitude, velocity, visibility, footprint = fetch_space_data()
         print(
             f"SPACEISS|{safe(timestamp)}|{lat:.4f}|{lon:.4f}|{altitude:.2f}|{velocity:.2f}|{safe(visibility)}|{footprint:.2f}"
         )
@@ -1721,13 +1721,22 @@ def print_article(link: str) -> None:
 
 
 def print_iss() -> None:
-    timestamp, lat, lon, altitude, velocity, visibility, footprint = fetch_space_data()
+    current_ts, timestamp, lat, lon, altitude, velocity, visibility, footprint = fetch_space_data()
     print(
         f"SPACEISS|{safe(timestamp)}|{lat:.4f}|{lon:.4f}|{altitude:.2f}|{velocity:.2f}|{safe(visibility)}|{footprint:.2f}"
     )
-    current_payload = fetch_json("https://api.wheretheiss.at/v1/satellites/25544")
-    current_ts = int(current_payload.get("timestamp") or 0)
-    offsets = list(range(-2700, 2701, 60))
+    print_iss_orbit_from_timestamp(current_ts)
+
+
+def print_iss_live() -> None:
+    _, timestamp, lat, lon, altitude, velocity, visibility, footprint = fetch_space_data()
+    print(
+        f"SPACEISS|{safe(timestamp)}|{lat:.4f}|{lon:.4f}|{altitude:.2f}|{velocity:.2f}|{safe(visibility)}|{footprint:.2f}"
+    )
+
+
+def print_iss_orbit_from_timestamp(current_ts: int) -> None:
+    offsets = list(range(-1800, 1801, 120))
     timestamps = [current_ts + offset for offset in offsets]
     for index in range(0, len(timestamps), 24):
         chunk = timestamps[index : index + 24]
@@ -1744,10 +1753,15 @@ def print_iss() -> None:
             )
 
 
+def print_iss_orbit() -> None:
+    current_ts, _, _, _, _, _, _, _ = fetch_space_data()
+    print_iss_orbit_from_timestamp(current_ts)
+
+
 def main(argv: list[str]) -> int:
     if len(argv) < 2:
         print(
-            "usage: fetch_data.py dashboard | markets | headlines | football | cricket | space | economy | f1 | f1race <round> | f1participant <driver|constructor> <id> | team <slug> <team_name> | match <path> | news <url> | iss",
+            "usage: fetch_data.py dashboard | markets | headlines | football | cricket | space | economy | f1 | f1race <round> | f1participant <driver|constructor> <id> | team <slug> <team_name> | match <path> | news <url> | iss | isslive | issorbit",
             file=sys.stderr,
         )
         return 2
@@ -1802,6 +1816,12 @@ def main(argv: list[str]) -> int:
             return 0
         if command == "iss":
             print_iss()
+            return 0
+        if command == "isslive":
+            print_iss_live()
+            return 0
+        if command == "issorbit":
+            print_iss_orbit()
             return 0
         print("invalid arguments", file=sys.stderr)
         return 2
