@@ -7,6 +7,11 @@ use crate::data_sources::{
 };
 use crate::ui_helpers::pad_column;
 
+const F1_RACE_DETAIL_DRIVER_WIDTH: usize = 22;
+const F1_RACE_DETAIL_TEAM_WIDTH: usize = 10;
+const F1_RACE_DETAIL_SPRINT_DRIVER_WIDTH: usize = 28;
+const F1_RACE_DETAIL_SPRINT_TEAM_WIDTH: usize = 14;
+
 pub fn match_event_lines(
     detail: &MatchDetail,
     fallback_scorers: Option<&str>,
@@ -261,8 +266,8 @@ pub fn f1_qualifying_lines(title: &str, rows: &[F1QualifyingEntry]) -> Vec<Line<
         format!(
             "{} {} {} {} {} {}",
             pad_column("#", 3),
-            pad_column("Driver", 18),
-            pad_column("Team", 14),
+            pad_column("Driver", F1_RACE_DETAIL_DRIVER_WIDTH),
+            pad_column("Team", F1_RACE_DETAIL_TEAM_WIDTH),
             pad_column("Q1", 10),
             pad_column("Q2", 10),
             pad_column("Q3", 10),
@@ -273,8 +278,8 @@ pub fn f1_qualifying_lines(title: &str, rows: &[F1QualifyingEntry]) -> Vec<Line<
         lines.push(Line::from(Span::raw(format!(
             "{} {} {} {} {} {}",
             pad_column(&row.position.to_string(), 3),
-            pad_column(&row.driver, 18),
-            pad_column(&row.constructor, 14),
+            pad_column(&row.driver, F1_RACE_DETAIL_DRIVER_WIDTH),
+            pad_column(&row.constructor, F1_RACE_DETAIL_TEAM_WIDTH),
             pad_column(blank_if_empty(&row.q1), 10),
             pad_column(blank_if_empty(&row.q2), 10),
             pad_column(blank_if_empty(&row.q3), 10),
@@ -302,8 +307,8 @@ pub fn f1_sprint_qualifying_lines(
         format!(
             "{} {} {} {}",
             pad_column("#", 3),
-            pad_column("Driver", 24),
-            pad_column("Team", 18),
+            pad_column("Driver", F1_RACE_DETAIL_SPRINT_DRIVER_WIDTH),
+            pad_column("Team", F1_RACE_DETAIL_SPRINT_TEAM_WIDTH),
             pad_column("Grid", 4),
         ),
         Style::default().fg(Color::DarkGray),
@@ -312,8 +317,8 @@ pub fn f1_sprint_qualifying_lines(
         lines.push(Line::from(Span::raw(format!(
             "{} {} {} {}",
             pad_column(&row.position.to_string(), 3),
-            pad_column(&row.driver, 24),
-            pad_column(&row.constructor, 18),
+            pad_column(&row.driver, F1_RACE_DETAIL_SPRINT_DRIVER_WIDTH),
+            pad_column(&row.constructor, F1_RACE_DETAIL_SPRINT_TEAM_WIDTH),
             pad_column(blank_if_empty(&row.grid), 4),
         ))));
     }
@@ -340,8 +345,8 @@ pub fn f1_classification_lines(
         format!(
             "{} {} {} {} {} {} {}",
             pad_column("#", 3),
-            pad_column("Driver", 18),
-            pad_column("Team", 14),
+            pad_column("Driver", F1_RACE_DETAIL_DRIVER_WIDTH),
+            pad_column("Team", F1_RACE_DETAIL_TEAM_WIDTH),
             pad_column("Grid", 4),
             pad_column("Laps", 4),
             pad_column("Finish", 12),
@@ -353,8 +358,8 @@ pub fn f1_classification_lines(
         let base = format!(
             "{} {} {} {} {} {} {}",
             pad_column(&row.position.to_string(), 3),
-            pad_column(&row.driver, 18),
-            pad_column(&row.constructor, 14),
+            pad_column(&row.driver, F1_RACE_DETAIL_DRIVER_WIDTH),
+            pad_column(&row.constructor, F1_RACE_DETAIL_TEAM_WIDTH),
             pad_column(blank_if_empty(&row.grid), 4),
             pad_column(blank_if_empty(&row.laps), 4),
             pad_column(blank_if_empty(&row.finish), 12),
