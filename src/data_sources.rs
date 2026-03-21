@@ -64,9 +64,68 @@ pub struct MatchSummary {
     pub when: String,
     pub status: String,
     pub summary: String,
+}
+
+#[derive(Clone, Debug)]
+pub struct TeamSeasonMatch {
+    pub when: String,
+    pub status: String,
+    pub summary: String,
     pub result: String,
     pub competition: String,
     pub is_non_league: bool,
+    pub match_path: String,
+    pub attendance: String,
+    pub scorers: String,
+}
+
+#[derive(Clone, Debug)]
+pub struct MatchDetail {
+    pub title: String,
+    pub date_label: String,
+    pub competition: String,
+    pub kickoff: String,
+    pub venue: String,
+    pub attendance: String,
+    pub referee: String,
+    pub scorers: Vec<String>,
+    pub bookings: Vec<String>,
+    pub dismissals: Vec<String>,
+    pub notes: Vec<String>,
+    pub home_team: String,
+    pub away_team: String,
+    pub home_manager: String,
+    pub away_manager: String,
+    pub home_starters: Vec<String>,
+    pub away_starters: Vec<String>,
+    pub home_substitutes: Vec<String>,
+    pub away_substitutes: Vec<String>,
+}
+
+impl Default for MatchDetail {
+    fn default() -> Self {
+        Self {
+            title: "Loading match detail".to_string(),
+            date_label: String::new(),
+            competition: String::new(),
+            kickoff: String::new(),
+            venue: String::new(),
+            attendance: String::new(),
+            referee: String::new(),
+            scorers: Vec::new(),
+            bookings: Vec::new(),
+            dismissals: Vec::new(),
+            notes: Vec::new(),
+            home_team: String::new(),
+            away_team: String::new(),
+            home_manager: String::new(),
+            away_manager: String::new(),
+            home_starters: Vec::new(),
+            away_starters: Vec::new(),
+            home_substitutes: Vec::new(),
+            away_substitutes: Vec::new(),
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -98,6 +157,7 @@ impl Default for CricketStatus {
 
 #[derive(Clone, Debug)]
 pub struct F1StandingRow {
+    pub driver_id: String,
     pub position: u32,
     pub name: String,
     pub team: String,
@@ -106,6 +166,7 @@ pub struct F1StandingRow {
 
 #[derive(Clone, Debug)]
 pub struct F1ConstructorRow {
+    pub constructor_id: String,
     pub position: u32,
     pub name: String,
     pub points: u32,
@@ -115,9 +176,6 @@ pub struct F1ConstructorRow {
 pub struct F1RaceResult {
     pub round: u32,
     pub race_name: String,
-    pub date_gmt: String,
-    pub winner: String,
-    pub constructor: String,
     pub podium: String,
 }
 
@@ -126,7 +184,130 @@ pub struct F1UpcomingRace {
     pub round: u32,
     pub race_name: String,
     pub race_time_gmt: String,
+}
+
+#[derive(Clone, Debug)]
+pub struct F1QualifyingEntry {
+    pub position: u32,
+    pub driver: String,
+    pub constructor: String,
+    pub q1: String,
+    pub q2: String,
+    pub q3: String,
+}
+
+#[derive(Clone, Debug)]
+pub struct F1SprintQualifyingEntry {
+    pub position: u32,
+    pub driver: String,
+    pub constructor: String,
+    pub grid: String,
+}
+
+#[derive(Clone, Debug)]
+pub struct F1ClassificationEntry {
+    pub position: u32,
+    pub driver: String,
+    pub constructor: String,
+    pub grid: String,
+    pub laps: String,
+    pub finish: String,
+    pub points: String,
+}
+
+#[derive(Clone, Debug)]
+pub struct F1RaceDetail {
+    pub round: u32,
+    pub race_name: String,
+    pub circuit_name: String,
+    pub locality: String,
+    pub country: String,
+    pub race_time_gmt: String,
     pub qualifying_time_gmt: String,
+    pub sprint_qualifying_time_gmt: String,
+    pub sprint_time_gmt: String,
+    pub fastest_lap_driver: String,
+    pub fastest_lap_time: String,
+    pub qualifying_results: Vec<F1QualifyingEntry>,
+    pub sprint_qualifying_results: Vec<F1SprintQualifyingEntry>,
+    pub sprint_results: Vec<F1ClassificationEntry>,
+    pub race_results: Vec<F1ClassificationEntry>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum F1ParticipantKind {
+    Driver,
+    Constructor,
+}
+
+#[derive(Clone, Debug)]
+pub struct F1DriverWeekend {
+    pub round: u32,
+    pub race_name: String,
+    pub qualifying: String,
+    pub sprint: String,
+    pub grid: String,
+    pub finish: String,
+    pub points: u32,
+}
+
+#[derive(Clone, Debug)]
+pub struct F1ConstructorWeekendRow {
+    pub round: u32,
+    pub race_name: String,
+    pub driver: String,
+    pub qualifying: String,
+    pub sprint: String,
+    pub grid: String,
+    pub finish: String,
+    pub points: u32,
+}
+
+#[derive(Clone, Debug)]
+pub struct F1ParticipantDetail {
+    pub kind: F1ParticipantKind,
+    pub id: String,
+    pub name: String,
+    pub subtitle: String,
+    pub points: u32,
+    pub driver_weekends: Vec<F1DriverWeekend>,
+    pub constructor_weekends: Vec<F1ConstructorWeekendRow>,
+}
+
+impl Default for F1ParticipantDetail {
+    fn default() -> Self {
+        Self {
+            kind: F1ParticipantKind::Driver,
+            id: String::new(),
+            name: "Loading F1 participant detail".to_string(),
+            subtitle: String::new(),
+            points: 0,
+            driver_weekends: Vec::new(),
+            constructor_weekends: Vec::new(),
+        }
+    }
+}
+
+impl Default for F1RaceDetail {
+    fn default() -> Self {
+        Self {
+            round: 0,
+            race_name: "Loading F1 race detail".to_string(),
+            circuit_name: String::new(),
+            locality: String::new(),
+            country: String::new(),
+            race_time_gmt: String::new(),
+            qualifying_time_gmt: String::new(),
+            sprint_qualifying_time_gmt: String::new(),
+            sprint_time_gmt: String::new(),
+            fastest_lap_driver: String::new(),
+            fastest_lap_time: String::new(),
+            qualifying_results: Vec::new(),
+            sprint_qualifying_results: Vec::new(),
+            sprint_results: Vec::new(),
+            race_results: Vec::new(),
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -348,9 +529,6 @@ impl DashboardData {
                 when: "--".to_string(),
                 status: "...".to_string(),
                 summary: "Waiting for live Championship data".to_string(),
-                result: String::new(),
-                competition: "Championship".to_string(),
-                is_non_league: false,
             }],
             leagues: vec![LeagueSnapshot {
                 slug: "championship".to_string(),
@@ -375,7 +553,7 @@ impl DashboardData {
 pub struct TeamDetail {
     pub team: String,
     pub form: String,
-    pub season_matches: Vec<MatchSummary>,
+    pub season_matches: Vec<TeamSeasonMatch>,
 }
 
 #[derive(Clone, Debug)]
@@ -421,6 +599,20 @@ pub fn fetch_f1_feed() -> Result<F1Data, String> {
     parse_f1_feed(&output)
 }
 
+pub fn fetch_f1_race_detail(round: u32) -> Result<F1RaceDetail, String> {
+    let round_text = round.to_string();
+    let output = run_helper(["f1race", round_text.as_str()])?;
+    parse_f1_race_detail(&output)
+}
+
+pub fn fetch_f1_participant_detail(
+    kind: &str,
+    participant_id: &str,
+) -> Result<F1ParticipantDetail, String> {
+    let output = run_helper(["f1participant", kind, participant_id])?;
+    parse_f1_participant_detail(&output)
+}
+
 pub fn fetch_team_detail(team_slug: &str, team_name: &str) -> Result<TeamDetail, String> {
     let output = run_helper(["team", team_slug, team_name])?;
     parse_team_detail(&output)
@@ -429,6 +621,11 @@ pub fn fetch_team_detail(team_slug: &str, team_name: &str) -> Result<TeamDetail,
 pub fn fetch_article_detail(link: &str) -> Result<ArticleDetail, String> {
     let output = run_helper(["news", link])?;
     parse_article_detail(&output)
+}
+
+pub fn fetch_match_detail(match_path: &str) -> Result<MatchDetail, String> {
+    let output = run_helper(["match", match_path])?;
+    parse_match_detail(&output)
 }
 
 pub fn fetch_iss_telemetry() -> Result<SpaceData, String> {
@@ -613,9 +810,6 @@ fn parse_football_feed(payload: &str) -> Result<FootballData, String> {
                     status: fields[2].to_string(),
                     when: fields[3].to_string(),
                     summary: fields[4].to_string(),
-                    result: String::new(),
-                    competition: league.name.clone(),
-                    is_non_league: false,
                 });
             }
             _ => {}
@@ -767,30 +961,28 @@ fn parse_f1_feed(payload: &str) -> Result<F1Data, String> {
                     f1.current_round = (*value).to_string();
                 }
             }
-            "F1DRIVER" if fields.len() >= 5 => f1.driver_standings.push(F1StandingRow {
-                position: fields[1].parse().unwrap_or_default(),
-                name: fields[2].to_string(),
-                team: fields[3].to_string(),
-                points: fields[4].parse().unwrap_or_default(),
+            "F1DRIVER" if fields.len() >= 6 => f1.driver_standings.push(F1StandingRow {
+                driver_id: fields[1].to_string(),
+                position: fields[2].parse().unwrap_or_default(),
+                name: fields[3].to_string(),
+                team: fields[4].to_string(),
+                points: fields[5].parse().unwrap_or_default(),
             }),
-            "F1TEAM" if fields.len() >= 4 => f1.constructor_standings.push(F1ConstructorRow {
-                position: fields[1].parse().unwrap_or_default(),
-                name: fields[2].to_string(),
-                points: fields[3].parse().unwrap_or_default(),
+            "F1TEAM" if fields.len() >= 5 => f1.constructor_standings.push(F1ConstructorRow {
+                constructor_id: fields[1].to_string(),
+                position: fields[2].parse().unwrap_or_default(),
+                name: fields[3].to_string(),
+                points: fields[4].parse().unwrap_or_default(),
             }),
             "F1RESULT" if fields.len() >= 7 => f1.completed_races.push(F1RaceResult {
                 round: fields[1].parse().unwrap_or_default(),
                 race_name: fields[2].to_string(),
-                date_gmt: fields[3].to_string(),
-                winner: fields[4].to_string(),
-                constructor: fields[5].to_string(),
                 podium: fields[6].to_string(),
             }),
             "F1NEXT" if fields.len() >= 5 => f1.upcoming_races.push(F1UpcomingRace {
                 round: fields[1].parse().unwrap_or_default(),
                 race_name: fields[2].to_string(),
                 race_time_gmt: fields[3].to_string(),
-                qualifying_time_gmt: fields[4].to_string(),
             }),
             _ => {}
         }
@@ -799,6 +991,131 @@ fn parse_f1_feed(payload: &str) -> Result<F1Data, String> {
         Err("no f1 data returned".to_string())
     } else {
         Ok(f1)
+    }
+}
+
+fn parse_f1_race_detail(payload: &str) -> Result<F1RaceDetail, String> {
+    let mut detail = F1RaceDetail::default();
+
+    for raw_line in payload.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let fields: Vec<&str> = line.split('|').collect();
+        match fields.first().copied().unwrap_or_default() {
+            "F1RACEINFO" if fields.len() >= 12 => {
+                detail.round = fields[1].parse().unwrap_or_default();
+                detail.race_name = fields[2].to_string();
+                detail.circuit_name = fields[3].to_string();
+                detail.locality = fields[4].to_string();
+                detail.country = fields[5].to_string();
+                detail.race_time_gmt = fields[6].to_string();
+                detail.qualifying_time_gmt = fields[7].to_string();
+                detail.sprint_qualifying_time_gmt = fields[8].to_string();
+                detail.sprint_time_gmt = fields[9].to_string();
+                detail.fastest_lap_driver = fields[10].to_string();
+                detail.fastest_lap_time = fields[11].to_string();
+            }
+            "F1QUALI" if fields.len() >= 7 => detail.qualifying_results.push(F1QualifyingEntry {
+                position: fields[1].parse().unwrap_or_default(),
+                driver: fields[2].to_string(),
+                constructor: fields[3].to_string(),
+                q1: fields[4].to_string(),
+                q2: fields[5].to_string(),
+                q3: fields[6].to_string(),
+            }),
+            "F1SPRINTQUALI" if fields.len() >= 5 => {
+                detail
+                    .sprint_qualifying_results
+                    .push(F1SprintQualifyingEntry {
+                        position: fields[1].parse().unwrap_or_default(),
+                        driver: fields[2].to_string(),
+                        constructor: fields[3].to_string(),
+                        grid: fields[4].to_string(),
+                    })
+            }
+            "F1SPRINT" if fields.len() >= 8 => detail.sprint_results.push(F1ClassificationEntry {
+                position: fields[1].parse().unwrap_or_default(),
+                driver: fields[2].to_string(),
+                constructor: fields[3].to_string(),
+                grid: fields[4].to_string(),
+                laps: fields[5].to_string(),
+                finish: fields[6].to_string(),
+                points: fields[7].to_string(),
+            }),
+            "F1RACERESULT" if fields.len() >= 8 => {
+                detail.race_results.push(F1ClassificationEntry {
+                    position: fields[1].parse().unwrap_or_default(),
+                    driver: fields[2].to_string(),
+                    constructor: fields[3].to_string(),
+                    grid: fields[4].to_string(),
+                    laps: fields[5].to_string(),
+                    finish: fields[6].to_string(),
+                    points: fields[7].to_string(),
+                })
+            }
+            _ => {}
+        }
+    }
+
+    if detail.race_name.is_empty() {
+        Err("no F1 race detail returned".to_string())
+    } else {
+        Ok(detail)
+    }
+}
+
+fn parse_f1_participant_detail(payload: &str) -> Result<F1ParticipantDetail, String> {
+    let mut detail = F1ParticipantDetail::default();
+
+    for raw_line in payload.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let fields: Vec<&str> = line.split('|').collect();
+        match fields.first().copied().unwrap_or_default() {
+            "F1PINFO" if fields.len() >= 6 => {
+                detail.kind = if fields[1] == "constructor" {
+                    F1ParticipantKind::Constructor
+                } else {
+                    F1ParticipantKind::Driver
+                };
+                detail.id = fields[2].to_string();
+                detail.name = fields[3].to_string();
+                detail.subtitle = fields[4].to_string();
+                detail.points = fields[5].parse().unwrap_or_default();
+            }
+            "F1PDRIVER" if fields.len() >= 8 => detail.driver_weekends.push(F1DriverWeekend {
+                round: fields[1].parse().unwrap_or_default(),
+                race_name: fields[2].to_string(),
+                qualifying: fields[3].to_string(),
+                sprint: fields[4].to_string(),
+                grid: fields[5].to_string(),
+                finish: fields[6].to_string(),
+                points: fields[7].parse().unwrap_or_default(),
+            }),
+            "F1PCON" if fields.len() >= 9 => {
+                detail.constructor_weekends.push(F1ConstructorWeekendRow {
+                    round: fields[1].parse().unwrap_or_default(),
+                    race_name: fields[2].to_string(),
+                    driver: fields[3].to_string(),
+                    qualifying: fields[4].to_string(),
+                    sprint: fields[5].to_string(),
+                    grid: fields[6].to_string(),
+                    finish: fields[7].to_string(),
+                    points: fields[8].parse().unwrap_or_default(),
+                })
+            }
+            _ => {}
+        }
+    }
+
+    if detail.id.is_empty() {
+        Err("no F1 participant detail returned".to_string())
+    } else {
+        Ok(detail)
     }
 }
 
@@ -857,14 +1174,17 @@ fn parse_team_detail(payload: &str) -> Result<TeamDetail, String> {
                 }
             }
             "GAME" => {
-                if fields.len() >= 7 {
-                    season_matches.push(MatchSummary {
+                if fields.len() >= 10 {
+                    season_matches.push(TeamSeasonMatch {
                         when: fields[1].to_string(),
                         summary: fields[2].to_string(),
                         result: fields[3].to_string(),
                         status: fields[4].to_string(),
                         competition: fields[5].to_string(),
                         is_non_league: fields[6] == "1",
+                        match_path: fields[7].to_string(),
+                        attendance: fields[8].to_string(),
+                        scorers: fields[9].to_string(),
                     });
                 }
             }
@@ -881,6 +1201,75 @@ fn parse_team_detail(payload: &str) -> Result<TeamDetail, String> {
         form,
         season_matches,
     })
+}
+
+fn parse_match_detail(payload: &str) -> Result<MatchDetail, String> {
+    let mut detail = MatchDetail::default();
+
+    for raw_line in payload.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() {
+            continue;
+        }
+
+        let fields: Vec<&str> = line.split('|').collect();
+        match fields.first().copied().unwrap_or_default() {
+            "MINFO" if fields.len() >= 8 => {
+                detail.title = fields[1].to_string();
+                detail.date_label = fields[2].to_string();
+                detail.competition = fields[3].to_string();
+                detail.kickoff = fields[4].to_string();
+                detail.venue = fields[5].to_string();
+                detail.attendance = fields[6].to_string();
+                detail.referee = fields[7].to_string();
+            }
+            "MSCORER" if fields.len() >= 2 => detail.scorers.push(fields[1].to_string()),
+            "MBOOK" if fields.len() >= 2 => detail.bookings.push(fields[1].to_string()),
+            "MSEND" if fields.len() >= 2 => detail.dismissals.push(fields[1].to_string()),
+            "MNOTE" if fields.len() >= 2 => detail.notes.push(fields[1].to_string()),
+            "MLINEUP" if fields.len() >= 5 => match fields[1] {
+                "home" => {
+                    detail.home_team = fields[2].to_string();
+                    detail.home_manager = fields[3].to_string();
+                    if !fields[4].is_empty() {
+                        detail.home_starters.push(fields[4].to_string());
+                    }
+                }
+                "away" => {
+                    detail.away_team = fields[2].to_string();
+                    detail.away_manager = fields[3].to_string();
+                    if !fields[4].is_empty() {
+                        detail.away_starters.push(fields[4].to_string());
+                    }
+                }
+                _ => {}
+            },
+            "MSUB" if fields.len() >= 5 => match fields[1] {
+                "home" => {
+                    detail.home_team = fields[2].to_string();
+                    detail.home_manager = fields[3].to_string();
+                    if !fields[4].is_empty() {
+                        detail.home_substitutes.push(fields[4].to_string());
+                    }
+                }
+                "away" => {
+                    detail.away_team = fields[2].to_string();
+                    detail.away_manager = fields[3].to_string();
+                    if !fields[4].is_empty() {
+                        detail.away_substitutes.push(fields[4].to_string());
+                    }
+                }
+                _ => {}
+            },
+            _ => {}
+        }
+    }
+
+    if detail.title == "Loading match detail" {
+        Err("match detail response was incomplete".to_string())
+    } else {
+        Ok(detail)
+    }
 }
 
 fn parse_article_detail(payload: &str) -> Result<ArticleDetail, String> {

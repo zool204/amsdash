@@ -45,21 +45,50 @@ def fetch_text(url: str) -> str:
             "Pragma": "no-cache",
         },
     )
+    last_error: Exception | None = None
+    for _ in range(2):
+        try:
+            with urllib.request.urlopen(request, timeout=15) as response:
+                return response.read().decode("utf-8", errors="replace")
+        except Exception as error:
+            last_error = error
+
     try:
-        with urllib.request.urlopen(request, timeout=15) as response:
-            return response.read().decode("utf-8", errors="replace")
-    except Exception:
         output = subprocess.run(
-            ["curl", "-Ls", url],
+            ["curl", "-LsfS", "--retry", "2", "--retry-delay", "1", "--retry-all-errors", url],
             check=True,
             capture_output=True,
             text=True,
         )
         return output.stdout
+    except subprocess.CalledProcessError as error:
+        if last_error is not None:
+            raise urllib.error.URLError(
+                f"{last_error} (curl fallback also failed: {error.returncode})"
+            ) from error
+        raise
 
 
 def fetch_json(url: str) -> dict:
-    return json.loads(fetch_text(url))
+    last_error: Exception | None = None
+    for attempt in range(3):
+        try:
+            payload = fetch_text(url)
+            text = payload.strip()
+            if not text:
+                raise ValueError(f"empty response from {url}")
+            if text.startswith("<"):
+                preview = safe(text[:120]) or "HTML document"
+                raise ValueError(f"non-JSON response from {url}: {preview}")
+            data = json.loads(text)
+            if not isinstance(data, dict):
+                raise ValueError(f"unexpected JSON payload from {url}")
+            return data
+        except (json.JSONDecodeError, ValueError) as error:
+            last_error = error
+            if attempt == 2:
+                break
+    raise ValueError(f"could not decode JSON from {url}: {last_error}")
 
 
 def safe(value: object) -> str:
@@ -590,6 +619,12 @@ def football_page(path: str) -> str:
     return fetch_text(f"{FOOTBALL_WEB_PAGES}/{path.lstrip('/')}")
 
 
+def normalize_match_path(path: str) -> str:
+    if path.startswith("http://") or path.startswith("https://"):
+        return urllib.parse.urlparse(path).path.lstrip("/")
+    return path.lstrip("/")
+
+
 def parse_table_rows(html_text: str) -> list[tuple[int, str, int, int, int, int, int, int, str]]:
     table_match = re.search(
         r'<table class="table exportable table-hover league-table">(.*?)</table>',
@@ -670,13 +705,16 @@ def detect_coventry_league() -> tuple[str, str]:
     return "championship", "Championship"
 
 
-def parse_form_rows(html_text: str, slug: str, fallback_name: str) -> tuple[str, list[tuple[str, str, str, str, bool]]]:
+def parse_form_rows(
+    html_text: str, slug: str, fallback_name: str
+) -> tuple[str, list[tuple[str, str, str, str, bool, str, str, str]]]:
     rows = []
     for match in re.finditer(r'<tr[^>]+data-href="match/[^"]+"[^>]*>(.*?)</tr>', html_text, flags=re.S):
         row_html = match.group(0)
         cells = [strip_tags(cell) for cell in re.findall(r"<td[^>]*>(.*?)</td>", row_html, flags=re.S)]
         if len(cells) < 5:
             continue
+        path_match = re.search(r'data-href="([^"]+)"', row_html)
         title_match = re.search(r'title="([^"]+)"', row_html)
         title = safe(html.unescape(title_match.group(1))) if title_match else ""
         row_date = cells[0]
@@ -684,10 +722,24 @@ def parse_form_rows(html_text: str, slug: str, fallback_name: str) -> tuple[str,
         opponent = cells[2]
         competition = cells[3]
         ko_score = cells[4]
-        rows.append((row_date, venue, opponent, competition, ko_score, title))
+        attendance = cells[5] if len(cells) >= 6 else ""
+        scorers = cells[6] if len(cells) >= 7 else ""
+        rows.append(
+            (
+                row_date,
+                venue,
+                opponent,
+                competition,
+                ko_score,
+                title,
+                safe(path_match.group(1)) if path_match else "",
+                attendance,
+                scorers,
+            )
+        )
 
-    parsed: list[tuple[date, str, str, str, str, str]] = []
-    for row_date, venue, opponent, competition, ko_score, title in rows:
+    parsed: list[tuple[date, str, str, str, str, str, str, str, str]] = []
+    for row_date, venue, opponent, competition, ko_score, title, match_path, attendance, scorers in rows:
         date_match = re.search(r"(\d{1,2}) ([A-Z][a-z]{2})", row_date)
         if not date_match:
             continue
@@ -701,11 +753,24 @@ def parse_form_rows(html_text: str, slug: str, fallback_name: str) -> tuple[str,
             parsed_date = date(parsed_date.year + 1, parsed_date.month, parsed_date.day)
         if parsed_date < TODAY and TODAY.month == 1 and date_match.group(2) == "Dec":
             parsed_date = date(parsed_date.year - 1, parsed_date.month, parsed_date.day)
-        parsed.append((parsed_date, row_date, venue, opponent, competition, ko_score, title))
+        parsed.append(
+            (
+                parsed_date,
+                row_date,
+                venue,
+                opponent,
+                competition,
+                ko_score,
+                title,
+                match_path,
+                attendance,
+                scorers,
+            )
+        )
 
     season_matches = []
     form_window = []
-    for parsed_date, row_date, venue, opponent, competition, ko_score, title in parsed:
+    for parsed_date, row_date, venue, opponent, competition, ko_score, title, match_path, attendance, scorers in parsed:
         home_away = "vs" if venue == "H" else "@"
         is_non_league = "championship" not in competition.lower()
         score_match = re.search(r"(\d+)\s*-\s*(\d+)", title)
@@ -715,17 +780,172 @@ def parse_form_rows(html_text: str, slug: str, fallback_name: str) -> tuple[str,
             team_score, opp_score = (left, right) if venue == "H" else (right, left)
             result = "W" if team_score > opp_score else "D" if team_score == opp_score else "L"
             summary = f"{fallback_name} {team_score}-{opp_score} {opponent}"
-            season_matches.append((row_date, summary, result, competition, is_non_league))
+            season_matches.append(
+                (
+                    row_date,
+                    summary,
+                    result,
+                    competition,
+                    is_non_league,
+                    match_path,
+                    attendance,
+                    scorers,
+                )
+            )
             form_window.append(result)
         else:
             kickoff_match = re.search(r"(\d{1,2}(?:\.\d{2})?(?:am|pm))", ko_score, flags=re.I)
             kickoff = kickoff_match.group(1) if kickoff_match else "TBC"
             summary = f"{fallback_name} {home_away} {opponent}"
-            season_matches.append((row_date, summary, kickoff, competition, is_non_league))
+            season_matches.append(
+                (
+                    row_date,
+                    summary,
+                    kickoff,
+                    competition,
+                    is_non_league,
+                    match_path,
+                    attendance,
+                    scorers,
+                )
+            )
 
     recent = form_window[-5:]
     form = " ".join(recent) if recent else "No completed games found"
     return form, season_matches
+
+
+def fetch_match_detail_data(
+    match_path: str,
+) -> tuple[
+    str,
+    str,
+    str,
+    str,
+    str,
+    str,
+    str,
+    list[str],
+    list[str],
+    list[str],
+    list[str],
+    tuple[str, str, list[str], list[str]],
+    tuple[str, str, list[str], list[str]],
+]:
+    html_text = football_page(normalize_match_path(match_path))
+
+    title_match = re.search(r"<h2>(.*?)</h2>", html_text, flags=re.S)
+    title = strip_tags(title_match.group(1)) if title_match else "Match detail unavailable"
+
+    date_match = re.search(r'<p class="match-heading" id="fwp-heading">(.*?)</p>', html_text, flags=re.S)
+    date_label = strip_tags(date_match.group(1)) if date_match else ""
+
+    competition = ""
+    kickoff = ""
+    venue = ""
+    attendance = ""
+    referee = ""
+    info_match = re.search(r'<li class="info">(.*?)</li>', html_text, flags=re.S)
+    if info_match:
+        info_parts = [
+            strip_tags(part)
+            for part in re.split(r"<br\s*/?>", info_match.group(1), flags=re.I)
+        ]
+        info_parts = [part for part in info_parts if part]
+        if info_parts:
+            competition = info_parts[0]
+        for part in info_parts[1:]:
+            lower = part.lower()
+            if lower.startswith("kick-off:"):
+                kickoff = part.split(":", 1)[1].strip()
+            elif lower.startswith("venue:"):
+                venue = part.split(":", 1)[1].strip()
+            elif lower.startswith("attendance:"):
+                attendance = part.split(":", 1)[1].strip()
+            elif lower.startswith("referee:"):
+                referee = part.split(":", 1)[1].strip()
+
+    scorers: list[str] = []
+    bookings: list[str] = []
+    dismissals: list[str] = []
+    notes: list[str] = []
+    events_match = re.search(r'<ul class="match-events[^"]*">(.*?)</ul>', html_text, flags=re.S)
+    if events_match:
+        for item_html in re.findall(r"<li[^>]*>(.*?)</li>", events_match.group(1), flags=re.S):
+            event_text = strip_tags(item_html)
+            if not event_text:
+                continue
+            lower = event_text.lower()
+            if " scores" in lower or " scored" in lower or " own goal" in lower:
+                scorers.append(event_text)
+            elif "cautioned" in lower or "booked" in lower:
+                bookings.append(event_text)
+            elif "sent off" in lower or "dismissed" in lower or "red card" in lower:
+                dismissals.append(event_text)
+            else:
+                notes.append(event_text)
+
+    home_lineup = parse_lineup_block(html_text, "home")
+    away_lineup = parse_lineup_block(html_text, "away")
+
+    return (
+        title,
+        date_label,
+        competition,
+        kickoff,
+        venue,
+        attendance,
+        referee,
+        scorers,
+        bookings,
+        dismissals,
+        notes,
+        home_lineup,
+        away_lineup,
+    )
+
+
+def parse_lineup_block(html_text: str, side: str) -> tuple[str, str, list[str], list[str]]:
+    block_match = re.search(
+        rf'<div class="[^"]*{side}-line-up[^"]*">(.*?)</div>',
+        html_text,
+        flags=re.S,
+    )
+    if not block_match:
+        return "", "", [], []
+
+    block_html = block_match.group(1)
+    team_match = re.search(r'<p class="match-heading">(.*?)</p>', block_html, flags=re.S)
+    team_name = strip_tags(team_match.group(1)) if team_match else side.title()
+
+    manager = ""
+    manager_match = re.search(r'Manager:\s*</span>\s*([^<]+)', block_html, flags=re.I)
+    if manager_match:
+        manager = safe(html.unescape(manager_match.group(1)))
+
+    list_match = re.search(r'<ul class="match-line-up">(.*?)</ul>', block_html, flags=re.S)
+    if not list_match:
+        return team_name, manager, [], []
+
+    entries = []
+    for item_html in re.findall(r'<li([^>]*)>(.*?)</li>', list_match.group(1), flags=re.S):
+        attrs, body = item_html
+        if "not-found" in attrs:
+            continue
+        name_match = re.search(r'<span class="player"[^>]*>(.*?)</span>', body, flags=re.S)
+        if not name_match:
+            continue
+        player_name = safe(html.unescape(name_match.group(1)))
+        if not player_name:
+            continue
+        entries.append((player_name, "sub-on" in body))
+
+    starters = [name for name, is_sub_on in entries[:11] if not is_sub_on]
+    substitutes = [name for name, is_sub_on in entries[11:] if name]
+    for name, is_sub_on in entries[:11]:
+        if is_sub_on and name not in substitutes:
+            substitutes.append(name)
+    return team_name, manager, starters, substitutes
 
 
 def detect_cricket() -> tuple[str, str, str]:
@@ -756,6 +976,11 @@ def jolpica(path: str) -> dict:
     return fetch_json(f"{JOLPICA_BASE}/{path.lstrip('/')}")
 
 
+def jolpica_all(path: str, limit: int = 1000) -> dict:
+    separator = "&" if "?" in path else "?"
+    return fetch_json(f"{JOLPICA_BASE}/{path.lstrip('/')}{separator}limit={limit}")
+
+
 def parse_iso_gmt(day: str, clock: str | None) -> str:
     if not day:
         return "TBC"
@@ -765,27 +990,80 @@ def parse_iso_gmt(day: str, clock: str | None) -> str:
 
 
 def fetch_f1_data() -> tuple[str, list[tuple[int, str, str, int]], list[tuple[int, str, int]], list[tuple[int, str, str, str, str, str]], list[tuple[int, str, str, str]]]:
-    drivers_payload = jolpica("2026/driverStandings.json")
-    teams_payload = jolpica("2026/constructorStandings.json")
+    drivers_payload = jolpica("2026/drivers.json")
+    teams_payload = jolpica("2026/constructors.json")
+    driver_standings_payload = jolpica("2026/driverStandings.json")
+    team_standings_payload = jolpica("2026/constructorStandings.json")
     races_payload = jolpica("2026.json")
-    results_payload = jolpica("2026/results.json")
+    results_payload = jolpica_all("2026/results.json")
+    sprint_payload = jolpica_all("2026/sprint.json")
 
-    standings_table = drivers_payload["MRData"]["StandingsTable"]
+    standings_table = driver_standings_payload["MRData"]["StandingsTable"]
     current_round = safe(standings_table.get("round") or "0")
-    driver_rows = []
-    for entry in standings_table["StandingsLists"][0]["DriverStandings"]:
-        driver_rows.append(
-            (
-                int(entry["position"]),
-                safe(f"{entry['Driver']['givenName']} {entry['Driver']['familyName']}"),
-                safe(entry["Constructors"][0]["name"]),
-                int(float(entry["points"])),
-            )
+    driver_standings = standings_table.get("StandingsLists", [{}])[0].get("DriverStandings", [])
+    constructor_standings = (
+        team_standings_payload["MRData"]["StandingsTable"]
+        .get("StandingsLists", [{}])[0]
+        .get("ConstructorStandings", [])
+    )
+
+    driver_standings_map: dict[str, tuple[int, int, str]] = {}
+    for entry in driver_standings:
+        driver_standings_map[safe(entry["Driver"]["driverId"])] = (
+            int(entry["position"]),
+            int(float(entry["points"])),
+            safe(entry["Constructors"][0]["name"]),
         )
 
+    constructor_standings_map: dict[str, tuple[int, int]] = {}
+    for entry in constructor_standings:
+        constructor_standings_map[safe(entry["Constructor"]["constructorId"])] = (
+            int(entry["position"]),
+            int(float(entry["points"])),
+        )
+
+    latest_driver_teams: dict[str, str] = {}
+    for race in results_payload["MRData"]["RaceTable"]["Races"]:
+        for entry in race.get("Results") or []:
+            latest_driver_teams[safe(entry["Driver"]["driverId"])] = f1_constructor_name(entry)
+
+    driver_rows = []
+    unranked_drivers = []
+    for driver in drivers_payload["MRData"]["DriverTable"]["Drivers"]:
+        driver_id = safe(driver["driverId"])
+        driver_name = safe(f"{driver['givenName']} {driver['familyName']}")
+        if driver_id in driver_standings_map:
+            position, points, team_name = driver_standings_map[driver_id]
+            driver_rows.append((driver_id, position, driver_name, team_name, points))
+        else:
+            unranked_drivers.append(
+                (
+                    driver_id,
+                    driver_name,
+                    latest_driver_teams.get(driver_id, ""),
+                )
+            )
+    driver_rows.sort(key=lambda item: item[1])
+    next_driver_position = len(driver_rows) + 1
+    for driver_id, driver_name, team_name in sorted(unranked_drivers, key=lambda item: item[1]):
+        driver_rows.append((driver_id, next_driver_position, driver_name, team_name, 0))
+        next_driver_position += 1
+
     team_rows = []
-    for entry in teams_payload["MRData"]["StandingsTable"]["StandingsLists"][0]["ConstructorStandings"]:
-        team_rows.append((int(entry["position"]), safe(entry["Constructor"]["name"]), int(float(entry["points"]))))
+    unranked_constructors = []
+    for constructor in teams_payload["MRData"]["ConstructorTable"]["Constructors"]:
+        constructor_id = safe(constructor["constructorId"])
+        constructor_name = safe(constructor["name"])
+        if constructor_id in constructor_standings_map:
+            position, points = constructor_standings_map[constructor_id]
+            team_rows.append((constructor_id, position, constructor_name, points))
+        else:
+            unranked_constructors.append((constructor_id, constructor_name))
+    team_rows.sort(key=lambda item: item[1])
+    next_constructor_position = len(team_rows) + 1
+    for constructor_id, constructor_name in sorted(unranked_constructors, key=lambda item: item[1]):
+        team_rows.append((constructor_id, next_constructor_position, constructor_name, 0))
+        next_constructor_position += 1
 
     completed_races = []
     for race in results_payload["MRData"]["RaceTable"]["Races"]:
@@ -823,6 +1101,310 @@ def fetch_f1_data() -> tuple[str, list[tuple[int, str, str, int]], list[tuple[in
         )
 
     return current_round, driver_rows, team_rows, completed_races, upcoming_races
+
+
+def first_race_from_payload(payload: dict) -> dict:
+    races = payload.get("MRData", {}).get("RaceTable", {}).get("Races") or []
+    return races[0] if races else {}
+
+
+def f1_driver_name(entry: dict) -> str:
+    driver = entry.get("Driver", {})
+    return safe(f"{driver.get('givenName', '')} {driver.get('familyName', '')}")
+
+
+def f1_constructor_name(entry: dict) -> str:
+    return safe(entry.get("Constructor", {}).get("name", ""))
+
+
+def f1_classification_finish(entry: dict) -> str:
+    return safe((entry.get("Time") or {}).get("time") or entry.get("status") or "")
+
+
+def f1_position_label(value: str) -> str:
+    if not value:
+        return "-"
+    if value.isdigit():
+        return f"P{value}"
+    return safe(value)
+
+
+def find_race_entry(entries: list[dict], race_name: str) -> dict:
+    for item in entries:
+        if safe(item.get("raceName") or "") == race_name:
+            return item
+    return {}
+
+
+def find_driver_entry(entries: list[dict], driver_id: str) -> dict:
+    for item in entries:
+        if safe(item.get("Driver", {}).get("driverId") or "") == driver_id:
+            return item
+    return {}
+
+
+def fetch_f1_participant_detail(
+    kind: str,
+    participant_id: str,
+) -> tuple[str, str, str, int, list[tuple[int, str, str, str, str, str, int]], list[tuple[int, str, str, str, str, str, str, int]]]:
+    drivers_payload = jolpica("2026/drivers.json")
+    constructors_payload = jolpica("2026/constructors.json")
+    driver_standings_payload = jolpica("2026/driverStandings.json")
+    constructor_standings_payload = jolpica("2026/constructorStandings.json")
+    results_payload = jolpica_all("2026/results.json")
+    qualifying_payload = jolpica_all("2026/qualifying.json")
+    sprint_payload = jolpica_all("2026/sprint.json")
+
+    result_races = results_payload["MRData"]["RaceTable"]["Races"]
+    qualifying_races = qualifying_payload["MRData"]["RaceTable"]["Races"]
+    sprint_races = sprint_payload["MRData"]["RaceTable"]["Races"]
+
+    if kind == "driver":
+        driver_info = next(
+            (
+                driver
+                for driver in drivers_payload["MRData"]["DriverTable"]["Drivers"]
+                if safe(driver["driverId"]) == participant_id
+            ),
+            None,
+        )
+        if driver_info is None:
+            raise ValueError(f"no F1 driver found for id {participant_id}")
+
+        standings_entry = next(
+            (
+                entry
+                for entry in driver_standings_payload["MRData"]["StandingsTable"]
+                .get("StandingsLists", [{}])[0]
+                .get("DriverStandings", [])
+                if safe(entry["Driver"]["driverId"]) == participant_id
+            ),
+            None,
+        )
+        latest_team = ""
+        for race in reversed(result_races):
+            entry = find_driver_entry(race.get("Results") or [], participant_id)
+            if entry:
+                latest_team = f1_constructor_name(entry)
+                break
+
+        weekends = []
+        total_points = int(float(standings_entry["points"])) if standings_entry else 0
+        for race in result_races:
+            race_result = find_driver_entry(race.get("Results") or [], participant_id)
+            if not race_result:
+                continue
+            qualifying_race = find_race_entry(qualifying_races, safe(race.get("raceName") or ""))
+            qualifying_entry = find_driver_entry(qualifying_race.get("QualifyingResults") or [], participant_id)
+            sprint_race = find_race_entry(sprint_races, safe(race.get("raceName") or ""))
+            sprint_entry = find_driver_entry(sprint_race.get("SprintResults") or [], participant_id)
+            weekend_points = int(float(race_result.get("points") or 0)) + int(float(sprint_entry.get("points") or 0))
+            weekends.append(
+                (
+                    int(race.get("round") or 0),
+                    safe(race.get("raceName") or ""),
+                    f1_position_label(safe(qualifying_entry.get("position") or "")),
+                    f1_position_label(safe(sprint_entry.get("position") or "")),
+                    safe(race_result.get("grid") or "-"),
+                    f1_position_label(safe(race_result.get("positionText") or race_result.get("position") or "")),
+                    weekend_points,
+                )
+            )
+
+        return (
+            "driver",
+            participant_id,
+            safe(f"{driver_info['givenName']} {driver_info['familyName']}"),
+            latest_team,
+            total_points,
+            weekends,
+            [],
+        )
+
+    constructor_info = next(
+        (
+            constructor
+            for constructor in constructors_payload["MRData"]["ConstructorTable"]["Constructors"]
+            if safe(constructor["constructorId"]) == participant_id
+        ),
+        None,
+    )
+    if constructor_info is None:
+        raise ValueError(f"no F1 constructor found for id {participant_id}")
+
+    standings_entry = next(
+        (
+            entry
+            for entry in constructor_standings_payload["MRData"]["StandingsTable"]
+            .get("StandingsLists", [{}])[0]
+            .get("ConstructorStandings", [])
+            if safe(entry["Constructor"]["constructorId"]) == participant_id
+        ),
+        None,
+    )
+    total_points = int(float(standings_entry["points"])) if standings_entry else 0
+    constructor_rows = []
+    for race in result_races:
+        qualifying_race = find_race_entry(qualifying_races, safe(race.get("raceName") or ""))
+        sprint_race = find_race_entry(sprint_races, safe(race.get("raceName") or ""))
+        matching_results = [
+            entry
+            for entry in race.get("Results") or []
+            if safe(entry["Constructor"]["constructorId"]) == participant_id
+        ]
+        if not matching_results:
+            continue
+        for race_result in matching_results:
+            driver_id = safe(race_result["Driver"]["driverId"])
+            qualifying_entry = find_driver_entry(qualifying_race.get("QualifyingResults") or [], driver_id)
+            sprint_entry = find_driver_entry(sprint_race.get("SprintResults") or [], driver_id)
+            weekend_points = int(float(race_result.get("points") or 0)) + int(float(sprint_entry.get("points") or 0))
+            constructor_rows.append(
+                (
+                    int(race.get("round") or 0),
+                    safe(race.get("raceName") or ""),
+                    f1_driver_name(race_result),
+                    f1_position_label(safe(qualifying_entry.get("position") or "")),
+                    f1_position_label(safe(sprint_entry.get("position") or "")),
+                    safe(race_result.get("grid") or "-"),
+                    f1_position_label(safe(race_result.get("positionText") or race_result.get("position") or "")),
+                    weekend_points,
+                )
+            )
+
+    return (
+        "constructor",
+        participant_id,
+        safe(constructor_info["name"]),
+        "",
+        total_points,
+        [],
+        constructor_rows,
+    )
+
+
+def fetch_f1_race_detail(
+    round_number: str,
+) -> tuple[
+    int,
+    str,
+    str,
+    str,
+    str,
+    str,
+    str,
+    str,
+    str,
+    str,
+    str,
+    list[tuple[int, str, str, str, str, str]],
+    list[tuple[int, str, str, str]],
+    list[tuple[int, str, str, str, str, str, str]],
+    list[tuple[int, str, str, str, str, str, str]],
+]:
+    race_payload = jolpica(f"2026/{round_number}.json")
+    qualifying_payload = jolpica(f"2026/{round_number}/qualifying.json")
+    sprint_payload = jolpica(f"2026/{round_number}/sprint.json")
+    results_payload = jolpica(f"2026/{round_number}/results.json")
+
+    race = first_race_from_payload(race_payload)
+    if not race:
+        raise ValueError(f"no F1 race found for round {round_number}")
+
+    qualifying_race = first_race_from_payload(qualifying_payload) or race
+    sprint_race = first_race_from_payload(sprint_payload)
+    results_race = first_race_from_payload(results_payload) or race
+
+    qualifying_rows = []
+    for entry in qualifying_race.get("QualifyingResults") or []:
+        qualifying_rows.append(
+            (
+                int(entry.get("position") or 0),
+                f1_driver_name(entry),
+                f1_constructor_name(entry),
+                safe(entry.get("Q1") or ""),
+                safe(entry.get("Q2") or ""),
+                safe(entry.get("Q3") or ""),
+            )
+        )
+
+    sprint_qualifying_rows = []
+    sprint_results = sprint_race.get("SprintResults") or []
+    for entry in sorted(sprint_results, key=lambda item: int(item.get("grid") or 999)):
+        grid = safe(entry.get("grid") or entry.get("position") or "")
+        sprint_qualifying_rows.append(
+            (
+                int(entry.get("grid") or entry.get("position") or 0),
+                f1_driver_name(entry),
+                f1_constructor_name(entry),
+                grid,
+            )
+        )
+
+    sprint_rows = []
+    for entry in sprint_results:
+        sprint_rows.append(
+            (
+                int(entry.get("position") or 0),
+                f1_driver_name(entry),
+                f1_constructor_name(entry),
+                safe(entry.get("grid") or ""),
+                safe(entry.get("laps") or ""),
+                f1_classification_finish(entry),
+                safe(entry.get("points") or "0"),
+            )
+        )
+
+    race_rows = []
+    for entry in results_race.get("Results") or []:
+        race_rows.append(
+            (
+                int(entry.get("position") or 0),
+                f1_driver_name(entry),
+                f1_constructor_name(entry),
+                safe(entry.get("grid") or ""),
+                safe(entry.get("laps") or ""),
+                f1_classification_finish(entry),
+                safe(entry.get("points") or "0"),
+            )
+        )
+
+    fastest_lap_driver = ""
+    fastest_lap_time = ""
+    for entry in results_race.get("Results") or []:
+        fastest_lap = entry.get("FastestLap") or {}
+        if safe(fastest_lap.get("rank") or "") == "1":
+            fastest_lap_driver = f1_driver_name(entry)
+            fastest_lap_time = safe((fastest_lap.get("Time") or {}).get("time") or "")
+            break
+
+    return (
+        int(race.get("round") or 0),
+        safe(race.get("raceName") or ""),
+        safe(race.get("Circuit", {}).get("circuitName") or ""),
+        safe(race.get("Circuit", {}).get("Location", {}).get("locality") or ""),
+        safe(race.get("Circuit", {}).get("Location", {}).get("country") or ""),
+        parse_iso_gmt(race.get("date") or "", race.get("time")),
+        parse_iso_gmt(
+            race.get("Qualifying", {}).get("date", race.get("date") or ""),
+            race.get("Qualifying", {}).get("time"),
+        ),
+        parse_iso_gmt(
+            race.get("SprintQualifying", {}).get("date") or "",
+            race.get("SprintQualifying", {}).get("time"),
+        )
+        if race.get("SprintQualifying")
+        else "",
+        parse_iso_gmt(race.get("Sprint", {}).get("date") or "", race.get("Sprint", {}).get("time"))
+        if race.get("Sprint")
+        else "",
+        fastest_lap_driver,
+        fastest_lap_time,
+        qualifying_rows,
+        sprint_qualifying_rows,
+        sprint_rows,
+        race_rows,
+    )
 
 
 def print_dashboard(range_code: str, league_code: str) -> None:
@@ -920,27 +1502,136 @@ def print_f1_feed() -> None:
     current_round, drivers, teams, completed_races, upcoming_races = fetch_f1_data()
     print(f"F1ROUND|{safe(current_round)}")
     for row in drivers:
-        print(f"F1DRIVER|{row[0]}|{safe(row[1])}|{safe(row[2])}|{row[3]}")
+        print(f"F1DRIVER|{safe(row[0])}|{row[1]}|{safe(row[2])}|{safe(row[3])}|{row[4]}")
     for row in teams:
-        print(f"F1TEAM|{row[0]}|{safe(row[1])}|{row[2]}")
+        print(f"F1TEAM|{safe(row[0])}|{row[1]}|{safe(row[2])}|{row[3]}")
     for race in completed_races:
         print(
             f"F1RESULT|{race[0]}|{safe(race[1])}|{safe(race[2])}|{safe(race[3])}|{safe(race[4])}|{safe(race[5])}"
         )
-    for race in upcoming_races[:6]:
+    for race in upcoming_races:
         print(f"F1NEXT|{race[0]}|{safe(race[1])}|{safe(race[2])}|{safe(race[3])}")
+
+
+def print_f1_race_detail(round_number: str) -> None:
+    (
+        round_value,
+        race_name,
+        circuit_name,
+        locality,
+        country,
+        race_time_gmt,
+        qualifying_time_gmt,
+        sprint_qualifying_time_gmt,
+        sprint_time_gmt,
+        fastest_lap_driver,
+        fastest_lap_time,
+        qualifying_rows,
+        sprint_qualifying_rows,
+        sprint_rows,
+        race_rows,
+    ) = fetch_f1_race_detail(round_number)
+    print(
+        "F1RACEINFO|{round_value}|{race_name}|{circuit_name}|{locality}|{country}|{race_time_gmt}|{qualifying_time_gmt}|{sprint_qualifying_time_gmt}|{sprint_time_gmt}|{fastest_lap_driver}|{fastest_lap_time}".format(
+            round_value=round_value,
+            race_name=safe(race_name),
+            circuit_name=safe(circuit_name),
+            locality=safe(locality),
+            country=safe(country),
+            race_time_gmt=safe(race_time_gmt),
+            qualifying_time_gmt=safe(qualifying_time_gmt),
+            sprint_qualifying_time_gmt=safe(sprint_qualifying_time_gmt),
+            sprint_time_gmt=safe(sprint_time_gmt),
+            fastest_lap_driver=safe(fastest_lap_driver),
+            fastest_lap_time=safe(fastest_lap_time),
+        )
+    )
+    for row in qualifying_rows:
+        print(
+            f"F1QUALI|{row[0]}|{safe(row[1])}|{safe(row[2])}|{safe(row[3])}|{safe(row[4])}|{safe(row[5])}"
+        )
+    for row in sprint_qualifying_rows:
+        print(f"F1SPRINTQUALI|{row[0]}|{safe(row[1])}|{safe(row[2])}|{safe(row[3])}")
+    for row in sprint_rows:
+        print(
+            f"F1SPRINT|{row[0]}|{safe(row[1])}|{safe(row[2])}|{safe(row[3])}|{safe(row[4])}|{safe(row[5])}|{safe(row[6])}"
+        )
+    for row in race_rows:
+        print(
+            f"F1RACERESULT|{row[0]}|{safe(row[1])}|{safe(row[2])}|{safe(row[3])}|{safe(row[4])}|{safe(row[5])}|{safe(row[6])}"
+        )
+
+
+def print_f1_participant_detail(kind: str, participant_id: str) -> None:
+    info_kind, info_id, name, subtitle, points, driver_rows, constructor_rows = fetch_f1_participant_detail(
+        kind, participant_id
+    )
+    print(f"F1PINFO|{safe(info_kind)}|{safe(info_id)}|{safe(name)}|{safe(subtitle)}|{points}")
+    for row in driver_rows:
+        print(
+            f"F1PDRIVER|{row[0]}|{safe(row[1])}|{safe(row[2])}|{safe(row[3])}|{safe(row[4])}|{safe(row[5])}|{row[6]}"
+        )
+    for row in constructor_rows:
+        print(
+            f"F1PCON|{row[0]}|{safe(row[1])}|{safe(row[2])}|{safe(row[3])}|{safe(row[4])}|{safe(row[5])}|{safe(row[6])}|{row[7]}"
+        )
 
 
 def print_team(team_slug: str, team_name: str) -> None:
     html_text = football_page(f"{team_slug}/fixtures-results")
     form, season_matches = parse_form_rows(html_text, team_slug, team_name)
     print(f"TEAM|{safe(slugify_label(team_slug) if team_name == team_slug else team_name)}|{safe(form)}")
-    for when, summary, marker, competition, is_non_league in season_matches:
+    for when, summary, marker, competition, is_non_league, match_path, attendance, scorers in season_matches:
         result = marker if marker in {"W", "D", "L"} else ""
         status = "FT" if result else marker
         print(
-            f"GAME|{safe(when)}|{safe(summary)}|{safe(result)}|{safe(status)}|{safe(competition)}|{'1' if is_non_league else '0'}"
+            "GAME|{when}|{summary}|{result}|{status}|{competition}|{is_non_league}|{match_path}|{attendance}|{scorers}".format(
+                when=safe(when),
+                summary=safe(summary),
+                result=safe(result),
+                status=safe(status),
+                competition=safe(competition),
+                is_non_league='1' if is_non_league else '0',
+                match_path=safe(match_path),
+                attendance=safe(attendance),
+                scorers=safe(scorers),
+            )
         )
+
+
+def print_match_detail(match_path: str) -> None:
+    (
+        title,
+        date_label,
+        competition,
+        kickoff,
+        venue,
+        attendance,
+        referee,
+        scorers,
+        bookings,
+        dismissals,
+        notes,
+        home_lineup,
+        away_lineup,
+    ) = fetch_match_detail_data(match_path)
+    print(
+        f"MINFO|{safe(title)}|{safe(date_label)}|{safe(competition)}|{safe(kickoff)}|{safe(venue)}|{safe(attendance)}|{safe(referee)}"
+    )
+    for item in scorers:
+        print(f"MSCORER|{safe(item)}")
+    for item in bookings:
+        print(f"MBOOK|{safe(item)}")
+    for item in dismissals:
+        print(f"MSEND|{safe(item)}")
+    for item in notes:
+        print(f"MNOTE|{safe(item)}")
+    for side, lineup in (("home", home_lineup), ("away", away_lineup)):
+        team_name, manager, starters, substitutes = lineup
+        for player in starters:
+            print(f"MLINEUP|{side}|{safe(team_name)}|{safe(manager)}|{safe(player)}")
+        for player in substitutes:
+            print(f"MSUB|{side}|{safe(team_name)}|{safe(manager)}|{safe(player)}")
 
 
 def print_article(link: str) -> None:
@@ -979,7 +1670,7 @@ def print_iss() -> None:
 def main(argv: list[str]) -> int:
     if len(argv) < 2:
         print(
-            "usage: fetch_data.py dashboard | markets | headlines | football | cricket | space | economy | f1 | team <slug> <team_name> | news <url> | iss",
+            "usage: fetch_data.py dashboard | markets | headlines | football | cricket | space | economy | f1 | f1race <round> | f1participant <driver|constructor> <id> | team <slug> <team_name> | match <path> | news <url> | iss",
             file=sys.stderr,
         )
         return 2
@@ -1017,8 +1708,17 @@ def main(argv: list[str]) -> int:
             print_f1_feed()
             print(f"UPDATED|{safe(datetime.now().strftime('%Y-%m-%d %H:%M:%S'))}")
             return 0
+        if command == "f1race" and len(argv) >= 3:
+            print_f1_race_detail(argv[2])
+            return 0
+        if command == "f1participant" and len(argv) >= 4:
+            print_f1_participant_detail(argv[2], argv[3])
+            return 0
         if command == "team" and len(argv) >= 4:
             print_team(argv[2], argv[3])
+            return 0
+        if command == "match" and len(argv) >= 3:
+            print_match_detail(argv[2])
             return 0
         if command == "news" and len(argv) >= 3:
             print_article(argv[2])
