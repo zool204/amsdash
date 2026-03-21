@@ -24,27 +24,23 @@ use ratatui::widgets::{
 };
 use ratatui::{Frame, Terminal};
 
-mod data_sources;
-mod detail_text;
-mod space_map;
-mod ui_helpers;
-
-use data_sources::{
-    ArticleDetail, BusinessHeadline, CricketStatus, DashboardData, F1Data, F1ParticipantDetail,
-    F1ParticipantKind, F1RaceDetail, FootballData, IsaRate, LeagueSnapshot, MatchDetail,
-    MatchSummary, MortgageDeal, StockCard, TeamDetail, TeamSeasonMatch, TeamTableRow,
+use amsdash::data_sources::{
+    ArticleDetail, BusinessHeadline, CricketStatus, DashboardData, EconomyData, F1ConstructorRow,
+    F1Data, F1ParticipantDetail, F1ParticipantKind, F1RaceDetail, F1RaceResult, F1StandingRow,
+    FootballData, Headline, IsaRate, LeagueSnapshot, MarketSnapshot, MatchDetail, MatchSummary,
+    MortgageDeal, SpaceData, StockCard, TeamDetail, TeamSeasonMatch, TeamTableRow,
     fetch_article_detail, fetch_cricket_feed, fetch_economy_feed, fetch_f1_feed,
     fetch_f1_participant_detail, fetch_f1_race_detail, fetch_football, fetch_headlines_feed,
     fetch_iss_telemetry, fetch_markets, fetch_match_detail, fetch_space_feed, fetch_team_detail,
 };
-use detail_text::{
+use amsdash::detail_text::{
     f1_classification_lines, f1_participant_detail_lines, f1_qualifying_lines,
     f1_race_detail_max_lines, f1_sprint_qualifying_lines, match_event_lines, match_lineup_lines,
 };
-use space_map::{
+use amsdash::space_map::{
     densify_track, iss_moving_east, orbit_display_points, orbit_segments, wrap_longitude,
 };
-use ui_helpers::{centered_rect, loading_bar, loading_status, pad_column, trim_label};
+use amsdash::ui_helpers::{centered_rect, loading_bar, loading_status, pad_column, trim_label};
 
 const REFRESH_INTERVAL: Duration = Duration::from_secs(3600);
 const ISS_DETAIL_REFRESH_INTERVAL: Duration = Duration::from_secs(5);
@@ -121,12 +117,12 @@ enum ModalView {
 }
 
 enum WorkerMessage {
-    Markets(Result<Vec<data_sources::MarketSnapshot>, String>),
-    Headlines(Result<Vec<data_sources::Headline>, String>),
+    Markets(Result<Vec<MarketSnapshot>, String>),
+    Headlines(Result<Vec<Headline>, String>),
     Football(Result<FootballData, String>),
     Cricket(Result<CricketStatus, String>),
-    Space(Result<data_sources::SpaceData, String>),
-    Economy(Result<data_sources::EconomyData, String>),
+    Space(Result<SpaceData, String>),
+    Economy(Result<EconomyData, String>),
     F1(Result<F1Data, String>),
     TeamFetched {
         team_slug: String,
@@ -145,7 +141,7 @@ enum WorkerMessage {
         key: String,
         result: Result<F1ParticipantDetail, String>,
     },
-    IssTelemetry(Result<data_sources::SpaceData, String>),
+    IssTelemetry(Result<SpaceData, String>),
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -620,7 +616,7 @@ impl App {
             .find(|league| league.slug == active_slug)
     }
 
-    fn active_table(&self) -> &[data_sources::TeamTableRow] {
+    fn active_table(&self) -> &[TeamTableRow] {
         self.active_league()
             .map(|league| league.table.as_slice())
             .unwrap_or(self.dashboard.table.as_slice())
@@ -674,21 +670,21 @@ impl App {
             .and_then(|detail| detail.season_matches.get(self.team_detail_selected))
     }
 
-    fn selected_f1_race(&self) -> Option<&data_sources::F1RaceResult> {
+    fn selected_f1_race(&self) -> Option<&F1RaceResult> {
         self.dashboard
             .f1
             .completed_races
             .get(self.selected_f1_result)
     }
 
-    fn selected_f1_driver(&self) -> Option<&data_sources::F1StandingRow> {
+    fn selected_f1_driver(&self) -> Option<&F1StandingRow> {
         self.dashboard
             .f1
             .driver_standings
             .get(self.selected_f1_driver)
     }
 
-    fn selected_f1_constructor(&self) -> Option<&data_sources::F1ConstructorRow> {
+    fn selected_f1_constructor(&self) -> Option<&F1ConstructorRow> {
         self.dashboard
             .f1
             .constructor_standings
