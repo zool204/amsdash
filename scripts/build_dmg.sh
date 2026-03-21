@@ -13,49 +13,65 @@ if [[ -z "$VERSION" ]]; then
   exit 1
 fi
 
-PORTABLE_ROOT="$PROJECT_ROOT/target/portable"
-BUNDLE_DIR="$PORTABLE_ROOT/amsdash"
-DMG_PATH="$PORTABLE_ROOT/amsdash-${VERSION}.dmg"
-LAUNCHER_PATH="$BUNDLE_DIR/Run amsdash.command"
+INSTALL_ROOT="$PROJECT_ROOT/target/installer/root"
+PAYLOAD_LIB_DIR="$INSTALL_ROOT/usr/local/lib/amsdash"
+PAYLOAD_BIN_DIR="$INSTALL_ROOT/usr/local/bin"
+ARTIFACT_ROOT="$PROJECT_ROOT/target/installer"
+PKG_PATH="$ARTIFACT_ROOT/amsdash-${VERSION}.pkg"
+DMG_STAGING_DIR="$ARTIFACT_ROOT/dmg"
+DMG_PATH="$ARTIFACT_ROOT/amsdash-${VERSION}.dmg"
 BINARY_SOURCE="$PROJECT_ROOT/target/release/amsdash"
 HELPER_SOURCE="$PROJECT_ROOT/scripts/fetch_data.py"
+README_SOURCE="$PROJECT_ROOT/README.md"
+WRAPPER_PATH="$PAYLOAD_BIN_DIR/amsdash"
+INSTALLED_BINARY_PATH="$PAYLOAD_LIB_DIR/amsdash-bin"
+INSTALLED_HELPER_PATH="$PAYLOAD_LIB_DIR/fetch_data.py"
 
 cargo build --release --manifest-path "$PROJECT_ROOT/Cargo.toml"
 
-rm -rf "$BUNDLE_DIR"
-mkdir -p "$BUNDLE_DIR"
+rm -rf "$INSTALL_ROOT" "$DMG_STAGING_DIR"
+mkdir -p "$PAYLOAD_LIB_DIR" "$PAYLOAD_BIN_DIR" "$DMG_STAGING_DIR"
 
-cp "$BINARY_SOURCE" "$BUNDLE_DIR/amsdash"
-cp "$HELPER_SOURCE" "$BUNDLE_DIR/fetch_data.py"
-cp "$PROJECT_ROOT/README.md" "$BUNDLE_DIR/README.md"
+cp "$BINARY_SOURCE" "$INSTALLED_BINARY_PATH"
+cp "$HELPER_SOURCE" "$INSTALLED_HELPER_PATH"
 
-cat >"$LAUNCHER_PATH" <<'EOF'
+cat >"$WRAPPER_PATH" <<'EOF'
 #!/bin/zsh
 
 set -euo pipefail
 
-SCRIPT_DIR="${0:A:h}"
-export AMSDASH_HELPER="$SCRIPT_DIR/fetch_data.py"
+INSTALL_DIR="/usr/local/lib/amsdash"
+export AMSDASH_HELPER="$INSTALL_DIR/fetch_data.py"
 
 if ! command -v python3 >/dev/null 2>&1; then
   echo "amsdash needs python3 on your PATH to run the bundled data helper."
-  echo "Install Python 3 locally, then launch this script again."
-  read "?Press return to close..."
+  echo "Install Python 3 locally, then run 'amsdash' again."
   exit 1
 fi
 
-exec "$SCRIPT_DIR/amsdash"
+exec "$INSTALL_DIR/amsdash-bin"
 EOF
 
-chmod +x "$BUNDLE_DIR/amsdash" "$BUNDLE_DIR/fetch_data.py" "$LAUNCHER_PATH"
-rm -f "$DMG_PATH"
+chmod +x "$INSTALLED_BINARY_PATH" "$INSTALLED_HELPER_PATH" "$WRAPPER_PATH"
 
+pkgbuild \
+  --root "$INSTALL_ROOT" \
+  --identifier "local.amsdash.cli" \
+  --version "$VERSION" \
+  --install-location / \
+  "$PKG_PATH" >/dev/null
+
+cp "$PKG_PATH" "$DMG_STAGING_DIR/"
+cp "$README_SOURCE" "$DMG_STAGING_DIR/README.md"
+
+rm -f "$DMG_PATH"
 hdiutil create \
-  -volname "amsdash" \
-  -srcfolder "$BUNDLE_DIR" \
+  -volname "amsdash installer" \
+  -srcfolder "$DMG_STAGING_DIR" \
   -ov \
   -format UDZO \
   "$DMG_PATH" >/dev/null
 
-echo "Portable folder created at: $BUNDLE_DIR"
+echo "Installer package created at: $PKG_PATH"
 echo "DMG created at: $DMG_PATH"
+echo "Installed command path after running the package: /usr/local/bin/amsdash"

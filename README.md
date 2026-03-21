@@ -63,25 +63,30 @@ Start the app with:
 cargo run
 ```
 
-## Portable Local Install
+## Local CLI Install
 
-To build a portable local bundle and wrap it in a `dmg`:
+To build a macOS installer package and wrap it in a `dmg`:
 
 ```bash
 ./scripts/build_dmg.sh
 ```
 
-That script builds the release binary, copies the bundled helper into a portable folder, and creates:
+That script builds the release binary, packages a CLI installer, and creates:
 
-- `target/portable/amsdash`
-- `target/portable/amsdash-0.1.0.dmg`
+- `target/installer/amsdash-0.1.0.pkg`
+- `target/installer/amsdash-0.1.0.dmg`
 
-Open the `dmg`, copy the `amsdash` folder somewhere local, then launch `Run amsdash.command`.
+Open the `dmg`, run the `.pkg`, then open a new terminal and run:
+
+```bash
+amsdash
+```
 
 Packaging notes:
 
-- the installed bundle no longer depends on the source checkout
-- the launcher sets `AMSDASH_HELPER` to the bundled `fetch_data.py`
+- the installer places `amsdash` in `/usr/local/bin`
+- support files are installed into `/usr/local/lib/amsdash`
+- the wrapper sets `AMSDASH_HELPER` to the bundled `fetch_data.py`
 - `python3` still needs to be available on your Mac at runtime
 
 ## Main Controls
