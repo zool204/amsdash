@@ -3,16 +3,19 @@
 from __future__ import annotations
 
 import html
+import hashlib
 import json
 import re
 import subprocess
 import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
+from pathlib import Path
 
 
 USER_AGENT = "amsdash/0.2 (+https://local.mac)"
@@ -34,6 +37,8 @@ FOOTBALL_LEAGUES = [
     ("scottish-premiership", "Scottish Premiership"),
 ]
 MARKET_RANGES = ["1D", "1W", "1M", "3M", "6M", "1Y", "5Y"]
+HELPER_CACHE_DIR = Path("/tmp/amsdash-cache")
+JOLPICA_CACHE_TTL_SECONDS = 300
 
 
 def fetch_text(url: str) -> str:
@@ -89,6 +94,59 @@ def fetch_json(url: str) -> dict:
             if attempt == 2:
                 break
     raise ValueError(f"could not decode JSON from {url}: {last_error}")
+
+
+def cache_file_path(namespace: str, key: str) -> Path:
+    digest = hashlib.sha256(key.encode("utf-8")).hexdigest()
+    return HELPER_CACHE_DIR / namespace / f"{digest}.json"
+
+
+def read_cached_json(path: Path, max_age_seconds: int) -> dict | None:
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+        fetched_at = float(payload.get("fetched_at") or 0)
+        data = payload.get("data")
+        if not isinstance(data, dict):
+            return None
+        if time.time() - fetched_at > max_age_seconds:
+            return None
+        return data
+    except Exception:
+        return None
+
+
+def read_stale_cached_json(path: Path) -> dict | None:
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+        data = payload.get("data")
+        return data if isinstance(data, dict) else None
+    except Exception:
+        return None
+
+
+def write_cached_json(path: Path, data: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        json.dumps({"fetched_at": time.time(), "data": data}),
+        encoding="utf-8",
+    )
+
+
+def fetch_json_cached(url: str, namespace: str, ttl_seconds: int) -> dict:
+    cache_path = cache_file_path(namespace, url)
+    cached = read_cached_json(cache_path, ttl_seconds)
+    if cached is not None:
+        return cached
+
+    try:
+        data = fetch_json(url)
+        write_cached_json(cache_path, data)
+        return data
+    except Exception:
+        stale = read_stale_cached_json(cache_path)
+        if stale is not None:
+            return stale
+        raise
 
 
 def safe(value: object) -> str:
@@ -973,12 +1031,14 @@ def detect_cricket() -> tuple[str, str, str]:
 
 
 def jolpica(path: str) -> dict:
-    return fetch_json(f"{JOLPICA_BASE}/{path.lstrip('/')}")
+    url = f"{JOLPICA_BASE}/{path.lstrip('/')}"
+    return fetch_json_cached(url, "jolpica", JOLPICA_CACHE_TTL_SECONDS)
 
 
 def jolpica_all(path: str, limit: int = 1000) -> dict:
     separator = "&" if "?" in path else "?"
-    return fetch_json(f"{JOLPICA_BASE}/{path.lstrip('/')}{separator}limit={limit}")
+    url = f"{JOLPICA_BASE}/{path.lstrip('/')}{separator}limit={limit}"
+    return fetch_json_cached(url, "jolpica", JOLPICA_CACHE_TTL_SECONDS)
 
 
 def parse_iso_gmt(day: str, clock: str | None) -> str:
@@ -1435,10 +1495,27 @@ def print_headlines_feed() -> None:
 
 
 def print_football() -> None:
-    current_league_slug, current_league_name = detect_coventry_league()
-    print(f"LEAGUECURRENT|{safe(current_league_slug)}|{safe(current_league_name)}")
+    league_payloads: list[
+        tuple[
+            str,
+            str,
+            str,
+            list[tuple[int, str, int, int, int, int, int, int, str]],
+            list[tuple[str, str, str]],
+        ]
+    ] = []
+    current_league_slug = "championship"
+    current_league_name = "Championship"
+
     for league_slug, league_name in FOOTBALL_LEAGUES:
         snapshot, table_rows, matches = fetch_league_overview(league_slug)
+        league_payloads.append((league_slug, league_name, snapshot, table_rows, matches))
+        if any(row[1].lower() == "coventry city" for row in table_rows):
+            current_league_slug = league_slug
+            current_league_name = league_name
+
+    print(f"LEAGUECURRENT|{safe(current_league_slug)}|{safe(current_league_name)}")
+    for league_slug, league_name, snapshot, table_rows, matches in league_payloads:
         print(f"LEAGUE|{safe(league_slug)}|{safe(league_name)}")
         print(f"FOOTDATE|{safe(league_slug)}|{safe(snapshot)}")
         for row in table_rows:

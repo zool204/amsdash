@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::io;
 use std::process::Command;
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -38,6 +38,7 @@ use data_sources::{
 const REFRESH_INTERVAL: Duration = Duration::from_secs(3600);
 const ISS_DETAIL_REFRESH_INTERVAL: Duration = Duration::from_secs(5);
 const TICK_RATE: Duration = Duration::from_millis(120);
+const TEAM_PREFETCH_CONCURRENCY: usize = 2;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Pane {
@@ -373,6 +374,7 @@ struct App {
     f1_race_detail_cache: HashMap<u32, F1RaceDetail>,
     f1_participant_detail_cache: HashMap<String, F1ParticipantDetail>,
     team_fetch_in_flight: HashSet<String>,
+    team_prefetch_queue: VecDeque<(String, String)>,
     pending_team_slug: Option<String>,
     pending_match_path: Option<String>,
     pending_f1_race_round: Option<u32>,
@@ -444,6 +446,7 @@ impl App {
             f1_race_detail_cache: HashMap::new(),
             f1_participant_detail_cache: HashMap::new(),
             team_fetch_in_flight: HashSet::new(),
+            team_prefetch_queue: VecDeque::new(),
             pending_team_slug: None,
             pending_match_path: None,
             pending_f1_race_round: None,
@@ -723,13 +726,31 @@ impl App {
         });
     }
 
+    fn pump_team_prefetch_queue(&mut self) {
+        while self.team_fetch_in_flight.len() < TEAM_PREFETCH_CONCURRENCY {
+            let Some((team_slug, team_name)) = self.team_prefetch_queue.pop_front() else {
+                break;
+            };
+            if team_slug.is_empty()
+                || self.team_detail_cache.contains_key(&team_slug)
+                || self.team_fetch_in_flight.contains(&team_slug)
+            {
+                continue;
+            }
+            self.spawn_team_fetch(team_slug, team_name);
+        }
+    }
+
     fn prefetch_league_team_details(&mut self, teams: Vec<TeamTableRow>) {
+        self.team_prefetch_queue.clear();
         for team in teams {
             if team.team_slug.is_empty() || self.team_detail_cache.contains_key(&team.team_slug) {
                 continue;
             }
-            self.spawn_team_fetch(team.team_slug, team.team);
+            self.team_prefetch_queue
+                .push_back((team.team_slug, team.team));
         }
+        self.pump_team_prefetch_queue();
     }
 
     fn prefetch_active_league_team_details(&mut self) {
@@ -976,6 +997,7 @@ impl App {
                             self.football_loaded = true;
                             self.team_detail_cache.clear();
                             self.match_detail_cache.clear();
+                            self.team_prefetch_queue.clear();
                             self.dashboard.leagues = football.leagues;
                             self.dashboard.football_league_slug = football.football_league_slug;
                             self.dashboard.football_league_name = football.football_league_name;
@@ -1079,6 +1101,7 @@ impl App {
                             }
                         }
                     }
+                    self.pump_team_prefetch_queue();
                 }
                 WorkerMessage::ArticleDetail(result) => {
                     self.article_in_flight = false;
