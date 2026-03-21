@@ -387,7 +387,7 @@ impl App {
     fn spawn_all_refreshes(&mut self) {
         self.last_refresh_started = Some(Instant::now());
         self.status =
-            "Refreshing feeds in parallel. Fast panes will populate as soon as their data lands."
+            "Refreshing feeds in parallel and warming the ISS orbital path in the background."
                 .to_string();
         self.spawn_markets_refresh();
         self.spawn_news_refresh();
@@ -396,6 +396,7 @@ impl App {
         self.spawn_space_refresh();
         self.spawn_economy_refresh();
         self.spawn_f1_refresh();
+        self.spawn_iss_refresh();
     }
 
     fn spawn_markets_refresh(&mut self) {
@@ -1280,8 +1281,17 @@ fn render_dashboard(frame: &mut Frame<'_>, app: &App, area: Rect) {
     render_f1_summary(frame, app, right[1]);
 }
 
+fn pane_title(base: &str, refreshing: bool) -> String {
+    if refreshing {
+        format!("{base}  |  Refreshing...")
+    } else {
+        base.to_string()
+    }
+}
+
 fn render_stocks(frame: &mut Frame<'_>, app: &App, area: Rect) {
-    let block = panel_block("Markets", app.focus == Pane::Stocks);
+    let title = pane_title("Markets", app.markets_in_flight);
+    let block = panel_block(&title, app.focus == Pane::Stocks);
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
@@ -1480,7 +1490,8 @@ fn render_loading_card(frame: &mut Frame<'_>, area: Rect, label: &str, tick: usi
 }
 
 fn render_news(frame: &mut Frame<'_>, app: &App, area: Rect) {
-    let block = panel_block("BBC Headlines", app.focus == Pane::News);
+    let title = pane_title("BBC Headlines", app.news_in_flight);
+    let block = panel_block(&title, app.focus == Pane::News);
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
@@ -1547,7 +1558,8 @@ fn render_news(frame: &mut Frame<'_>, app: &App, area: Rect) {
 }
 
 fn render_space(frame: &mut Frame<'_>, app: &App, area: Rect) {
-    let block = panel_block("Space Desk", app.focus == Pane::Space);
+    let title = pane_title("Space Desk", app.space_in_flight);
+    let block = panel_block(&title, app.focus == Pane::Space);
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
@@ -1668,7 +1680,14 @@ fn render_table(frame: &mut Frame<'_>, app: &App, area: Rect) {
     let date_hint = app
         .active_football_snapshot()
         .unwrap_or(league_label.as_str());
-    let title = format!("{} Table  |  {}  |  [ / ] league", league_label, date_hint);
+    let title = if app.football_in_flight {
+        format!(
+            "{} Table  |  {}  |  [ / ] league  |  Refreshing...",
+            league_label, date_hint
+        )
+    } else {
+        format!("{} Table  |  {}  |  [ / ] league", league_label, date_hint)
+    };
     let block = panel_block(&title, app.focus == Pane::Table);
     let inner = block.inner(area);
     frame.render_widget(block, area);
@@ -1764,7 +1783,14 @@ fn render_table(frame: &mut Frame<'_>, app: &App, area: Rect) {
 }
 
 fn render_scores(frame: &mut Frame<'_>, app: &App, area: Rect) {
-    let title = format!("{} Scores  |  [ / ] league", app.active_league_name());
+    let title = if app.football_in_flight {
+        format!(
+            "{} Scores  |  [ / ] league  |  Refreshing...",
+            app.active_league_name()
+        )
+    } else {
+        format!("{} Scores  |  [ / ] league", app.active_league_name())
+    };
     let block = panel_block(&title, app.focus == Pane::Scores);
     let inner = block.inner(area);
     frame.render_widget(block, area);
@@ -1804,7 +1830,8 @@ fn render_scores(frame: &mut Frame<'_>, app: &App, area: Rect) {
 }
 
 fn render_cricket(frame: &mut Frame<'_>, app: &App, area: Rect) {
-    let block = panel_block("England Cricket", app.focus == Pane::Cricket);
+    let title = pane_title("England Cricket", app.cricket_in_flight);
+    let block = panel_block(&title, app.focus == Pane::Cricket);
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
@@ -1840,7 +1867,8 @@ fn render_cricket(frame: &mut Frame<'_>, app: &App, area: Rect) {
 }
 
 fn render_economy(frame: &mut Frame<'_>, app: &App, area: Rect) {
-    let block = panel_block("UK Economy", app.focus == Pane::Economy);
+    let title = pane_title("UK Economy", app.economy_in_flight);
+    let block = panel_block(&title, app.focus == Pane::Economy);
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
@@ -2032,7 +2060,8 @@ fn render_economy(frame: &mut Frame<'_>, app: &App, area: Rect) {
 }
 
 fn render_f1_summary(frame: &mut Frame<'_>, app: &App, area: Rect) {
-    let block = panel_block("Formula 1", app.focus == Pane::F1);
+    let title = pane_title("Formula 1", app.f1_in_flight);
+    let block = panel_block(&title, app.focus == Pane::F1);
     let inner = block.inner(area);
     frame.render_widget(block, area);
 

@@ -73,6 +73,51 @@ cargo run
 - `r`: refresh all feeds
 - `q`: quit
 
+## Screenshots And Demo
+
+GitHub will display images and animated GIFs directly in the README, so the simplest setup is:
+
+1. Create a folder such as `docs/media/`
+2. Add screenshots and an optional animated GIF there
+3. Reference them from this README with standard Markdown
+
+Example:
+
+```md
+## Screenshots
+
+![Main dashboard](docs/media/dashboard-main.png)
+![ISS detail view](docs/media/space-iss-detail.png)
+
+## Demo
+
+![Animated demo](docs/media/amsdash-demo.gif)
+```
+
+Recommended filenames:
+
+- `docs/media/dashboard-main.png`
+- `docs/media/football-team-detail.png`
+- `docs/media/space-iss-detail.png`
+- `docs/media/economy-detail.png`
+- `docs/media/amsdash-demo.gif`
+
+Ready-to-uncomment placeholder block:
+
+```md
+## Screenshots
+
+![Main dashboard](docs/media/dashboard-main.png)
+![Football team detail](docs/media/football-team-detail.png)
+![ISS detail view](docs/media/space-iss-detail.png)
+![Economy detail](docs/media/economy-detail.png)
+![F1 detail](docs/media/f1-detail.png)
+
+## Demo
+
+![Animated demo](docs/media/amsdash-demo.gif)
+```
+
 ## Data Notes
 
 - Market ranges are cached for fast switching.
