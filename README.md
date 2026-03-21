@@ -7,7 +7,7 @@ Built in Rust with `ratatui` and `crossterm`, with a Python helper for live data
 ## Highlights
 
 - Multi-pane terminal UI with keyboard-first navigation
-- Live market charts for `Meta`, `VWRP`, and `HSBC FTSE ALL WORLD`
+- Live market charts
 - BBC headlines with drill-down article detail and browser launch
 - Football tables and scores for:
   - Premier League
