@@ -1,3 +1,4 @@
+use std::collections::{HashMap, HashSet};
 use std::io;
 use std::process::Command;
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -19,19 +20,21 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{
     Axis, Block, BorderType, Borders, Cell, Chart, Clear, Dataset, GraphType, List, ListItem,
     Paragraph, Row, Table, Wrap,
+    canvas::{Canvas, Line as CanvasLine, Map, MapResolution, Points},
 };
 use ratatui::{Frame, Terminal};
 
 mod data_sources;
 
 use data_sources::{
-    ArticleDetail, BusinessHeadline, CricketStatus, DashboardData, F1Data, IsaRate, MatchSummary,
-    MortgageDeal, StockCard, TeamDetail, fetch_article_detail, fetch_dashboard, fetch_team_detail,
+    ArticleDetail, BusinessHeadline, CricketStatus, DashboardData, F1Data, FootballData, IsaRate,
+    LeagueSnapshot, MatchSummary, MortgageDeal, StockCard, TeamDetail, TeamTableRow,
+    fetch_article_detail, fetch_cricket_feed, fetch_economy_feed, fetch_f1_feed, fetch_football,
+    fetch_headlines_feed, fetch_iss_telemetry, fetch_markets, fetch_space_feed, fetch_team_detail,
 };
 
-const REFRESH_INTERVAL: Duration = Duration::from_secs(120);
-const ISS_INCLINATION_DEG: f64 = 51.6;
-const ISS_GROUND_TRACK_STEP_DEG: f64 = 12.0;
+const REFRESH_INTERVAL: Duration = Duration::from_secs(3600);
+const ISS_DETAIL_REFRESH_INTERVAL: Duration = Duration::from_secs(5);
 const TICK_RATE: Duration = Duration::from_millis(120);
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -91,14 +94,25 @@ enum View {
     Dashboard,
     TeamDetail,
     NewsDetail,
+    SpaceDetail,
     EconomyDetail,
     F1Detail,
 }
 
 enum WorkerMessage {
-    Dashboard(Result<DashboardData, String>),
-    TeamDetail(Result<TeamDetail, String>),
+    Markets(Result<Vec<data_sources::MarketSnapshot>, String>),
+    Headlines(Result<Vec<data_sources::Headline>, String>),
+    Football(Result<FootballData, String>),
+    Cricket(Result<CricketStatus, String>),
+    Space(Result<data_sources::SpaceData, String>),
+    Economy(Result<data_sources::EconomyData, String>),
+    F1(Result<F1Data, String>),
+    TeamFetched {
+        team_slug: String,
+        result: Result<TeamDetail, String>,
+    },
     ArticleDetail(Result<ArticleDetail, String>),
+    IssTelemetry(Result<data_sources::SpaceData, String>),
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -136,23 +150,34 @@ impl FootballLeague {
 
     fn next(self) -> Self {
         match self {
-            Self::Auto => Self::PremierLeague,
             Self::PremierLeague => Self::Championship,
             Self::Championship => Self::LeagueOne,
             Self::LeagueOne => Self::LeagueTwo,
             Self::LeagueTwo => Self::ScottishPremiership,
-            Self::ScottishPremiership => Self::Auto,
+            Self::ScottishPremiership => Self::PremierLeague,
+            Self::Auto => Self::PremierLeague,
         }
     }
 
     fn previous(self) -> Self {
         match self {
-            Self::Auto => Self::ScottishPremiership,
-            Self::PremierLeague => Self::Auto,
+            Self::PremierLeague => Self::ScottishPremiership,
             Self::Championship => Self::PremierLeague,
             Self::LeagueOne => Self::Championship,
             Self::LeagueTwo => Self::LeagueOne,
             Self::ScottishPremiership => Self::LeagueTwo,
+            Self::Auto => Self::ScottishPremiership,
+        }
+    }
+
+    fn from_slug(slug: &str) -> Self {
+        match slug {
+            "premier-league" => Self::PremierLeague,
+            "championship" => Self::Championship,
+            "league-one" => Self::LeagueOne,
+            "league-two" => Self::LeagueTwo,
+            "scottish-premiership" => Self::ScottishPremiership,
+            _ => Self::Championship,
         }
     }
 
@@ -282,13 +307,32 @@ struct App {
     team_detail_selected: usize,
     team_detail_scroll: usize,
     article_detail: Option<ArticleDetail>,
+    team_detail_cache: HashMap<String, TeamDetail>,
+    team_fetch_in_flight: HashSet<String>,
+    pending_team_slug: Option<String>,
     tx: Sender<WorkerMessage>,
     rx: Receiver<WorkerMessage>,
-    refresh_in_flight: bool,
+    markets_in_flight: bool,
+    news_in_flight: bool,
+    football_in_flight: bool,
+    cricket_in_flight: bool,
+    space_in_flight: bool,
+    economy_in_flight: bool,
+    f1_in_flight: bool,
+    iss_refresh_in_flight: bool,
     team_detail_in_flight: bool,
     article_in_flight: bool,
+    markets_loaded: bool,
+    news_loaded: bool,
+    football_loaded: bool,
+    cricket_loaded: bool,
+    space_loaded: bool,
+    economy_loaded: bool,
+    f1_loaded: bool,
     last_refresh_started: Option<Instant>,
+    last_iss_refresh_started: Option<Instant>,
     animation_tick: usize,
+    league_initialized: bool,
     status: String,
 }
 
@@ -300,7 +344,7 @@ impl App {
             focus: Pane::Stocks,
             view: View::Dashboard,
             market_range: MarketRange::OneWeek,
-            football_league: FootballLeague::Auto,
+            football_league: FootballLeague::Championship,
             selected_team: 0,
             selected_news: 0,
             selected_space_news: 0,
@@ -310,41 +354,257 @@ impl App {
             team_detail_selected: 0,
             team_detail_scroll: 0,
             article_detail: None,
+            team_detail_cache: HashMap::new(),
+            team_fetch_in_flight: HashSet::new(),
+            pending_team_slug: None,
             tx,
             rx,
-            refresh_in_flight: false,
+            markets_in_flight: false,
+            news_in_flight: false,
+            football_in_flight: false,
+            cricket_in_flight: false,
+            space_in_flight: false,
+            economy_in_flight: false,
+            f1_in_flight: false,
+            iss_refresh_in_flight: false,
             team_detail_in_flight: false,
             article_in_flight: false,
+            markets_loaded: false,
+            news_loaded: false,
+            football_loaded: false,
+            cricket_loaded: false,
+            space_loaded: false,
+            economy_loaded: false,
+            f1_loaded: false,
             last_refresh_started: None,
+            last_iss_refresh_started: None,
             animation_tick: 0,
+            league_initialized: false,
             status: "Booting dashboard...".to_string(),
         }
     }
 
-    fn spawn_dashboard_refresh(&mut self) {
-        if self.refresh_in_flight {
-            return;
-        }
-
-        self.refresh_in_flight = true;
+    fn spawn_all_refreshes(&mut self) {
         self.last_refresh_started = Some(Instant::now());
         self.status =
-            "Refreshing markets, BBC headlines, live sport, ISS telemetry and UK economy feeds..."
+            "Refreshing feeds in parallel. Fast panes will populate as soon as their data lands."
                 .to_string();
+        self.spawn_markets_refresh();
+        self.spawn_news_refresh();
+        self.spawn_football_refresh();
+        self.spawn_cricket_refresh();
+        self.spawn_space_refresh();
+        self.spawn_economy_refresh();
+        self.spawn_f1_refresh();
+    }
+
+    fn spawn_markets_refresh(&mut self) {
+        if self.markets_in_flight {
+            return;
+        }
+        self.markets_in_flight = true;
         let tx = self.tx.clone();
-        let range_code = self.market_range.code().to_string();
-        let league_code = self.football_league.code().to_string();
         thread::spawn(move || {
-            let result = fetch_dashboard(&range_code, &league_code);
-            let _ = tx.send(WorkerMessage::Dashboard(result));
+            let result = fetch_markets();
+            let _ = tx.send(WorkerMessage::Markets(result));
         });
     }
 
+    fn spawn_news_refresh(&mut self) {
+        if self.news_in_flight {
+            return;
+        }
+        self.news_in_flight = true;
+        let tx = self.tx.clone();
+        thread::spawn(move || {
+            let result = fetch_headlines_feed();
+            let _ = tx.send(WorkerMessage::Headlines(result));
+        });
+    }
+
+    fn spawn_football_refresh(&mut self) {
+        if self.football_in_flight {
+            return;
+        }
+        self.football_in_flight = true;
+        let tx = self.tx.clone();
+        thread::spawn(move || {
+            let result = fetch_football();
+            let _ = tx.send(WorkerMessage::Football(result));
+        });
+    }
+
+    fn spawn_cricket_refresh(&mut self) {
+        if self.cricket_in_flight {
+            return;
+        }
+        self.cricket_in_flight = true;
+        let tx = self.tx.clone();
+        thread::spawn(move || {
+            let result = fetch_cricket_feed();
+            let _ = tx.send(WorkerMessage::Cricket(result));
+        });
+    }
+
+    fn spawn_space_refresh(&mut self) {
+        if self.space_in_flight {
+            return;
+        }
+        self.space_in_flight = true;
+        let tx = self.tx.clone();
+        thread::spawn(move || {
+            let result = fetch_space_feed();
+            let _ = tx.send(WorkerMessage::Space(result));
+        });
+    }
+
+    fn spawn_economy_refresh(&mut self) {
+        if self.economy_in_flight {
+            return;
+        }
+        self.economy_in_flight = true;
+        let tx = self.tx.clone();
+        thread::spawn(move || {
+            let result = fetch_economy_feed();
+            let _ = tx.send(WorkerMessage::Economy(result));
+        });
+    }
+
+    fn spawn_f1_refresh(&mut self) {
+        if self.f1_in_flight {
+            return;
+        }
+        self.f1_in_flight = true;
+        let tx = self.tx.clone();
+        thread::spawn(move || {
+            let result = fetch_f1_feed();
+            let _ = tx.send(WorkerMessage::F1(result));
+        });
+    }
+
+    fn spawn_iss_refresh(&mut self) {
+        if self.iss_refresh_in_flight {
+            return;
+        }
+        self.iss_refresh_in_flight = true;
+        self.last_iss_refresh_started = Some(Instant::now());
+        let tx = self.tx.clone();
+        thread::spawn(move || {
+            let result = fetch_iss_telemetry();
+            let _ = tx.send(WorkerMessage::IssTelemetry(result));
+        });
+    }
+
+    fn active_league_slug(&self) -> &str {
+        if self.football_league == FootballLeague::Auto {
+            self.dashboard.football_league_slug.as_str()
+        } else {
+            self.football_league.code()
+        }
+    }
+
+    fn active_league(&self) -> Option<&LeagueSnapshot> {
+        let active_slug = self.active_league_slug();
+        self.dashboard
+            .leagues
+            .iter()
+            .find(|league| league.slug == active_slug)
+    }
+
+    fn active_table(&self) -> &[data_sources::TeamTableRow] {
+        self.active_league()
+            .map(|league| league.table.as_slice())
+            .unwrap_or(self.dashboard.table.as_slice())
+    }
+
+    fn active_matches(&self) -> &[MatchSummary] {
+        self.active_league()
+            .map(|league| league.matches.as_slice())
+            .unwrap_or(self.dashboard.matches.as_slice())
+    }
+
+    fn active_league_name(&self) -> String {
+        self.active_league()
+            .map(|league| league.name.clone())
+            .unwrap_or_else(|| self.football_league.active_label(&self.dashboard))
+    }
+
+    fn active_football_snapshot(&self) -> Option<&str> {
+        self.active_league()
+            .and_then(|league| (!league.snapshot.is_empty()).then_some(league.snapshot.as_str()))
+            .or(self.dashboard.football_snapshot.as_deref())
+    }
+
+    fn active_market_cards(&self) -> &[StockCard] {
+        self.dashboard
+            .market_cache
+            .iter()
+            .find(|snapshot| snapshot.range_code == self.market_range.code())
+            .map(|snapshot| snapshot.cards.as_slice())
+            .filter(|cards| !cards.is_empty())
+            .unwrap_or(self.dashboard.stocks.as_slice())
+    }
+
+    fn apply_team_detail(&mut self, detail: TeamDetail) {
+        self.team_detail_selected = detail
+            .season_matches
+            .iter()
+            .rposition(|item| !item.result.is_empty())
+            .unwrap_or(0);
+        let visible = 18usize;
+        self.team_detail_scroll = self
+            .team_detail_selected
+            .saturating_sub(visible.saturating_sub(1));
+        self.team_detail = Some(detail.clone());
+        self.status = format!("{} loaded. Press `b` or `Esc` to return.", detail.team);
+    }
+
+    fn clamp_dashboard_selections(&mut self) {
+        if self.selected_team >= self.active_table().len() {
+            self.selected_team = self.active_table().len().saturating_sub(1);
+        }
+        if self.selected_news >= self.dashboard.headlines.len() {
+            self.selected_news = self.dashboard.headlines.len().saturating_sub(1);
+        }
+        if self.selected_space_news >= self.dashboard.space.headlines.len() {
+            self.selected_space_news = self.dashboard.space.headlines.len().saturating_sub(1);
+        }
+        let economy_items = self.economy_items();
+        if self.selected_economy >= economy_items.len() {
+            self.selected_economy = economy_items.len().saturating_sub(1);
+        }
+    }
+
+    fn spawn_team_fetch(&mut self, team_slug: String, team_name: String) {
+        if team_slug.is_empty() || self.team_fetch_in_flight.contains(&team_slug) {
+            return;
+        }
+        self.team_fetch_in_flight.insert(team_slug.clone());
+        let tx = self.tx.clone();
+        thread::spawn(move || {
+            let result = fetch_team_detail(&team_slug, &team_name);
+            let _ = tx.send(WorkerMessage::TeamFetched { team_slug, result });
+        });
+    }
+
+    fn prefetch_league_team_details(&mut self, teams: Vec<TeamTableRow>) {
+        for team in teams {
+            if team.team_slug.is_empty() || self.team_detail_cache.contains_key(&team.team_slug) {
+                continue;
+            }
+            self.spawn_team_fetch(team.team_slug, team.team);
+        }
+    }
+
+    fn prefetch_active_league_team_details(&mut self) {
+        self.prefetch_league_team_details(self.active_table().to_vec());
+    }
+
     fn spawn_team_detail(&mut self) {
-        let Some(team) = self.dashboard.table.get(self.selected_team).cloned() else {
+        let Some(team) = self.active_table().get(self.selected_team).cloned() else {
             return;
         };
-        if self.team_detail_in_flight || team.team_slug.is_empty() {
+        if team.team_slug.is_empty() {
             return;
         }
 
@@ -352,13 +612,17 @@ impl App {
         self.team_detail = None;
         self.team_detail_selected = 0;
         self.team_detail_scroll = 0;
+        self.pending_team_slug = Some(team.team_slug.clone());
+        if let Some(detail) = self.team_detail_cache.get(&team.team_slug).cloned() {
+            self.team_detail_in_flight = false;
+            self.pending_team_slug = None;
+            self.apply_team_detail(detail);
+            return;
+        }
+
         self.team_detail_in_flight = true;
         self.status = format!("Loading {} form guide and fixtures...", team.team);
-        let tx = self.tx.clone();
-        thread::spawn(move || {
-            let result = fetch_team_detail(&team.team_slug, &team.team);
-            let _ = tx.send(WorkerMessage::TeamDetail(result));
-        });
+        self.spawn_team_fetch(team.team_slug, team.team);
     }
 
     fn spawn_article_detail_from(&mut self, link: String, title: String) {
@@ -396,61 +660,143 @@ impl App {
     fn handle_worker_messages(&mut self) {
         while let Ok(message) = self.rx.try_recv() {
             match message {
-                WorkerMessage::Dashboard(result) => {
-                    self.refresh_in_flight = false;
+                WorkerMessage::Markets(result) => {
+                    self.markets_in_flight = false;
                     match result {
-                        Ok(data) => {
-                            self.dashboard = data;
-                            if self.selected_team >= self.dashboard.table.len() {
-                                self.selected_team = self.dashboard.table.len().saturating_sub(1);
+                        Ok(market_cache) => {
+                            self.markets_loaded = true;
+                            self.dashboard.market_cache = market_cache;
+                            self.dashboard.stocks = self
+                                .dashboard
+                                .market_cache
+                                .iter()
+                                .find(|snapshot| snapshot.range_code == self.market_range.code())
+                                .or_else(|| self.dashboard.market_cache.first())
+                                .map(|snapshot| snapshot.cards.clone())
+                                .unwrap_or_default();
+                            self.status =
+                                "Markets updated. Other panes will keep filling in as feeds complete."
+                                    .to_string();
+                        }
+                        Err(error) => self.status = format!("Markets refresh failed: {error}"),
+                    }
+                }
+                WorkerMessage::Headlines(result) => {
+                    self.news_in_flight = false;
+                    match result {
+                        Ok(headlines) => {
+                            self.news_loaded = true;
+                            self.dashboard.headlines = headlines;
+                            self.clamp_dashboard_selections();
+                            self.status = "BBC headlines updated.".to_string();
+                        }
+                        Err(error) => self.status = format!("News refresh failed: {error}"),
+                    }
+                }
+                WorkerMessage::Football(result) => {
+                    self.football_in_flight = false;
+                    match result {
+                        Ok(football) => {
+                            self.football_loaded = true;
+                            self.team_detail_cache.clear();
+                            self.dashboard.leagues = football.leagues;
+                            self.dashboard.football_league_slug = football.football_league_slug;
+                            self.dashboard.football_league_name = football.football_league_name;
+                            self.dashboard.football_snapshot = football.football_snapshot;
+                            if !self.league_initialized {
+                                self.football_league =
+                                    FootballLeague::from_slug(&self.dashboard.football_league_slug);
+                                self.league_initialized = true;
                             }
-                            if self.selected_news >= self.dashboard.headlines.len() {
-                                self.selected_news =
-                                    self.dashboard.headlines.len().saturating_sub(1);
+                            if let Some(league) =
+                                self.dashboard.leagues.iter().find(|league| {
+                                    league.slug == self.dashboard.football_league_slug
+                                })
+                            {
+                                self.dashboard.table = league.table.clone();
+                                self.dashboard.matches = league.matches.clone();
                             }
-                            if self.selected_space_news >= self.dashboard.space.headlines.len() {
-                                self.selected_space_news =
-                                    self.dashboard.space.headlines.len().saturating_sub(1);
-                            }
-                            let economy_items = self.economy_items();
-                            if self.selected_economy >= economy_items.len() {
-                                self.selected_economy = economy_items.len().saturating_sub(1);
-                            }
+                            self.clamp_dashboard_selections();
                             let snapshot = self
                                 .dashboard
                                 .football_snapshot
                                 .clone()
                                 .unwrap_or_else(|| "today".to_string());
                             self.status = format!(
-                                "Live data updated for {}. `Enter` drills into news, teams and F1.",
-                                snapshot
+                                "Football updated for {snapshot}. Team detail cache warming."
                             );
+                            self.prefetch_active_league_team_details();
                         }
-                        Err(error) => {
-                            self.status = format!("Refresh failed: {error}");
-                        }
+                        Err(error) => self.status = format!("Football refresh failed: {error}"),
                     }
                 }
-                WorkerMessage::TeamDetail(result) => {
-                    self.team_detail_in_flight = false;
+                WorkerMessage::Cricket(result) => {
+                    self.cricket_in_flight = false;
+                    match result {
+                        Ok(cricket) => {
+                            self.cricket_loaded = true;
+                            self.dashboard.cricket = cricket;
+                            self.status = "England cricket updated.".to_string();
+                        }
+                        Err(error) => self.status = format!("Cricket refresh failed: {error}"),
+                    }
+                }
+                WorkerMessage::Space(result) => {
+                    self.space_in_flight = false;
+                    match result {
+                        Ok(space) => {
+                            self.space_loaded = true;
+                            let track_points = self.dashboard.space.track_points.clone();
+                            self.dashboard.space = space;
+                            self.dashboard.space.track_points = track_points;
+                            self.clamp_dashboard_selections();
+                            self.status = "Space desk updated.".to_string();
+                        }
+                        Err(error) => self.status = format!("Space refresh failed: {error}"),
+                    }
+                }
+                WorkerMessage::Economy(result) => {
+                    self.economy_in_flight = false;
+                    match result {
+                        Ok(economy) => {
+                            self.economy_loaded = true;
+                            self.dashboard.economy = economy;
+                            self.clamp_dashboard_selections();
+                            self.status = "UK economy updated.".to_string();
+                        }
+                        Err(error) => self.status = format!("Economy refresh failed: {error}"),
+                    }
+                }
+                WorkerMessage::F1(result) => {
+                    self.f1_in_flight = false;
+                    match result {
+                        Ok(f1) => {
+                            self.f1_loaded = true;
+                            self.dashboard.f1 = f1;
+                            self.status = "Formula 1 board updated.".to_string();
+                        }
+                        Err(error) => self.status = format!("F1 refresh failed: {error}"),
+                    }
+                }
+                WorkerMessage::TeamFetched { team_slug, result } => {
+                    self.team_fetch_in_flight.remove(&team_slug);
                     match result {
                         Ok(detail) => {
-                            self.team_detail_selected = detail
-                                .season_matches
-                                .iter()
-                                .rposition(|item| !item.result.is_empty())
-                                .unwrap_or(0);
-                            let visible = 18usize;
-                            self.team_detail_scroll = self
-                                .team_detail_selected
-                                .saturating_sub(visible.saturating_sub(1));
-                            self.team_detail = Some(detail.clone());
-                            self.status =
-                                format!("{} loaded. Press `b` or `Esc` to return.", detail.team);
+                            self.team_detail_cache
+                                .insert(team_slug.clone(), detail.clone());
+                            if self.pending_team_slug.as_deref() == Some(team_slug.as_str()) {
+                                self.team_detail_in_flight = false;
+                                self.pending_team_slug = None;
+                                self.apply_team_detail(detail);
+                            }
                         }
                         Err(error) => {
-                            self.view = View::Dashboard;
-                            self.status = format!("Team detail failed: {error}");
+                            if self.pending_team_slug.as_deref() == Some(team_slug.as_str()) {
+                                self.team_detail_in_flight = false;
+                                self.pending_team_slug = None;
+                                self.view = View::Dashboard;
+                                self.status = format!("Team detail failed: {error}");
+                            }
                         }
                     }
                 }
@@ -470,6 +816,20 @@ impl App {
                         }
                     }
                 }
+                WorkerMessage::IssTelemetry(result) => {
+                    self.iss_refresh_in_flight = false;
+                    if let Ok(space) = result {
+                        self.space_loaded = true;
+                        self.dashboard.space.timestamp_gmt = space.timestamp_gmt;
+                        self.dashboard.space.latitude = space.latitude;
+                        self.dashboard.space.longitude = space.longitude;
+                        self.dashboard.space.altitude_km = space.altitude_km;
+                        self.dashboard.space.velocity_kmh = space.velocity_kmh;
+                        self.dashboard.space.visibility = space.visibility;
+                        self.dashboard.space.footprint_km = space.footprint_km;
+                        self.dashboard.space.track_points = space.track_points;
+                    }
+                }
             }
         }
     }
@@ -483,7 +843,16 @@ impl App {
             None => true,
         };
         if should_refresh {
-            self.spawn_dashboard_refresh();
+            self.spawn_all_refreshes();
+        }
+
+        let should_refresh_iss = matches!(self.view, View::SpaceDetail)
+            && match self.last_iss_refresh_started {
+                Some(last) => last.elapsed() >= ISS_DETAIL_REFRESH_INTERVAL,
+                None => true,
+            };
+        if should_refresh_iss {
+            self.spawn_iss_refresh();
         }
     }
 
@@ -496,10 +865,10 @@ impl App {
     }
 
     fn move_team_selection(&mut self, delta: isize) {
-        if self.dashboard.table.is_empty() {
+        if self.active_table().is_empty() {
             return;
         }
-        let len = self.dashboard.table.len() as isize;
+        let len = self.active_table().len() as isize;
         self.selected_team = ((self.selected_team as isize + delta + len) % len) as usize;
     }
 
@@ -546,7 +915,10 @@ impl App {
         } else {
             self.market_range.previous()
         };
-        self.spawn_dashboard_refresh();
+        self.status = format!(
+            "Showing cached {} market range. Press `r` to refresh all feeds now.",
+            self.market_range.label()
+        );
     }
 
     fn cycle_football_league(&mut self, delta: isize) {
@@ -556,7 +928,11 @@ impl App {
             self.football_league.previous()
         };
         self.selected_team = 0;
-        self.spawn_dashboard_refresh();
+        self.status = format!(
+            "Showing {} from cached live league snapshots. Background refresh continues.",
+            self.active_league_name()
+        );
+        self.prefetch_active_league_team_details();
     }
 
     fn move_team_detail_selection(&mut self, delta: isize) {
@@ -583,8 +959,7 @@ impl App {
     }
 
     fn selected_team_name(&self) -> &str {
-        self.dashboard
-            .table
+        self.active_table()
             .get(self.selected_team)
             .map(|team| team.team.as_str())
             .unwrap_or("Championship")
@@ -603,6 +978,15 @@ impl App {
             .get(self.selected_economy)
             .map(EconomySelection::label)
             .unwrap_or_else(|| "Economy".to_string())
+    }
+
+    fn selected_space_title(&self) -> &str {
+        self.dashboard
+            .space
+            .headlines
+            .get(self.selected_space_news)
+            .map(|story| story.title.as_str())
+            .unwrap_or("Space")
     }
 
     fn economy_items(&self) -> Vec<EconomySelection> {
@@ -626,7 +1010,15 @@ impl App {
         match self.focus {
             Pane::Table => self.spawn_team_detail(),
             Pane::News => self.spawn_article_detail(),
-            Pane::Space => self.spawn_article_detail(),
+            Pane::Space => {
+                self.view = View::SpaceDetail;
+                self.last_iss_refresh_started = None;
+                self.spawn_iss_refresh();
+                self.status = format!(
+                    "Space detail open. Selected story: {}.",
+                    self.selected_space_title()
+                );
+            }
             Pane::Economy => {
                 self.view = View::EconomyDetail;
                 self.economy_detail_scroll = self.selected_economy.saturating_sub(4);
@@ -710,7 +1102,7 @@ fn run_app(
     terminal: &mut Terminal<CrosstermBackend<io::Stdout>>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let mut app = App::new();
-    app.spawn_dashboard_refresh();
+    app.spawn_all_refreshes();
 
     loop {
         app.on_tick();
@@ -737,7 +1129,7 @@ fn run_app(
                     KeyCode::Char('6') => app.focus = Pane::F1,
                     KeyCode::Char('7') => app.focus = Pane::Space,
                     KeyCode::Char('8') => app.focus = Pane::Economy,
-                    KeyCode::Char('r') => app.spawn_dashboard_refresh(),
+                    KeyCode::Char('r') => app.spawn_all_refreshes(),
                     KeyCode::Char('[') if app.focus == Pane::Stocks => app.cycle_market_range(-1),
                     KeyCode::Char(']') if app.focus == Pane::Stocks => app.cycle_market_range(1),
                     KeyCode::Char('[') if matches!(app.focus, Pane::Table | Pane::Scores) => {
@@ -767,50 +1159,59 @@ fn run_app(
                     KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => break,
                     _ => {}
                 },
-                View::TeamDetail | View::NewsDetail | View::EconomyDetail | View::F1Detail => {
-                    match key.code {
-                        KeyCode::Char('q') => break,
-                        KeyCode::Char('j') | KeyCode::Down
-                            if matches!(app.view, View::TeamDetail) =>
-                        {
-                            app.move_team_detail_selection(1);
-                        }
-                        KeyCode::Char('k') | KeyCode::Up
-                            if matches!(app.view, View::TeamDetail) =>
-                        {
-                            app.move_team_detail_selection(-1);
-                        }
-                        KeyCode::Char('j') | KeyCode::Down
-                            if matches!(app.view, View::EconomyDetail) =>
-                        {
-                            app.move_economy_selection(1);
-                        }
-                        KeyCode::Char('k') | KeyCode::Up
-                            if matches!(app.view, View::EconomyDetail) =>
-                        {
-                            app.move_economy_selection(-1);
-                        }
-                        KeyCode::Enter if matches!(app.view, View::NewsDetail) => {
-                            app.open_article_in_browser();
-                        }
-                        KeyCode::Enter if matches!(app.view, View::EconomyDetail) => {
-                            app.open_selected_economy_item();
-                        }
-                        KeyCode::Esc | KeyCode::Backspace | KeyCode::Char('b') => {
-                            app.view = View::Dashboard;
-                            app.status = format!(
-                                "Back on the main board. News: {}. Team: {}.",
-                                app.selected_news_title(),
-                                app.selected_team_name()
-                            );
-                        }
-                        KeyCode::Char('r') => {
-                            app.view = View::Dashboard;
-                            app.spawn_dashboard_refresh();
-                        }
-                        _ => {}
+                View::TeamDetail
+                | View::NewsDetail
+                | View::SpaceDetail
+                | View::EconomyDetail
+                | View::F1Detail => match key.code {
+                    KeyCode::Char('q') => break,
+                    KeyCode::Char('j') | KeyCode::Down if matches!(app.view, View::TeamDetail) => {
+                        app.move_team_detail_selection(1);
                     }
-                }
+                    KeyCode::Char('k') | KeyCode::Up if matches!(app.view, View::TeamDetail) => {
+                        app.move_team_detail_selection(-1);
+                    }
+                    KeyCode::Char('j') | KeyCode::Down if matches!(app.view, View::SpaceDetail) => {
+                        app.move_space_selection(1);
+                    }
+                    KeyCode::Char('k') | KeyCode::Up if matches!(app.view, View::SpaceDetail) => {
+                        app.move_space_selection(-1);
+                    }
+                    KeyCode::Char('j') | KeyCode::Down
+                        if matches!(app.view, View::EconomyDetail) =>
+                    {
+                        app.move_economy_selection(1);
+                    }
+                    KeyCode::Char('k') | KeyCode::Up if matches!(app.view, View::EconomyDetail) => {
+                        app.move_economy_selection(-1);
+                    }
+                    KeyCode::Enter if matches!(app.view, View::NewsDetail) => {
+                        app.open_article_in_browser();
+                    }
+                    KeyCode::Enter if matches!(app.view, View::SpaceDetail) => {
+                        app.spawn_article_detail();
+                    }
+                    KeyCode::Enter if matches!(app.view, View::EconomyDetail) => {
+                        app.open_selected_economy_item();
+                    }
+                    KeyCode::Esc | KeyCode::Backspace | KeyCode::Char('b') => {
+                        if matches!(app.view, View::TeamDetail) {
+                            app.pending_team_slug = None;
+                            app.team_detail_in_flight = false;
+                        }
+                        app.view = View::Dashboard;
+                        app.status = format!(
+                            "Back on the main board. News: {}. Team: {}.",
+                            app.selected_news_title(),
+                            app.selected_team_name()
+                        );
+                    }
+                    KeyCode::Char('r') => {
+                        app.view = View::Dashboard;
+                        app.spawn_all_refreshes();
+                    }
+                    _ => {}
+                },
             }
         }
     }
@@ -831,6 +1232,7 @@ fn render(frame: &mut Frame<'_>, app: &App) {
         View::Dashboard => {}
         View::TeamDetail => render_team_detail_overlay(frame, app, layout[0]),
         View::NewsDetail => render_news_detail_overlay(frame, app, layout[0]),
+        View::SpaceDetail => render_space_detail_overlay(frame, app, layout[0]),
         View::EconomyDetail => render_economy_detail_overlay(frame, app, layout[0]),
         View::F1Detail => render_f1_detail_overlay(frame, app, layout[0]),
     }
@@ -854,8 +1256,8 @@ fn render_dashboard(frame: &mut Frame<'_>, app: &App, area: Rect) {
     let bottom = Layout::default()
         .direction(Direction::Horizontal)
         .constraints([
-            Constraint::Percentage(45),
-            Constraint::Percentage(23),
+            Constraint::Percentage(42),
+            Constraint::Percentage(26),
             Constraint::Percentage(32),
         ])
         .split(rows[1]);
@@ -909,9 +1311,24 @@ fn render_stocks(frame: &mut Frame<'_>, app: &App, area: Rect) {
         ])
         .split(chunks[1]);
 
+    if !app.markets_loaded {
+        for card_area in cards.iter().copied() {
+            render_loading_card(frame, card_area, "Loading market cache", app.animation_tick);
+        }
+        return;
+    }
+
+    let active_cards = app.active_market_cards();
     for (index, card_area) in cards.iter().enumerate() {
-        if let Some(stock) = app.dashboard.stocks.get(index) {
+        if let Some(stock) = active_cards.get(index) {
             render_stock_card(frame, stock, *card_area, app.animation_tick);
+        } else {
+            render_loading_card(
+                frame,
+                *card_area,
+                "Loading market cache",
+                app.animation_tick,
+            );
         }
     }
 }
@@ -1032,10 +1449,65 @@ fn render_stock_card(frame: &mut Frame<'_>, stock: &StockCard, area: Rect, _tick
     frame.render_widget(scan_line, sections[2]);
 }
 
+fn render_loading_card(frame: &mut Frame<'_>, area: Rect, label: &str, tick: usize) {
+    let card = Block::default()
+        .borders(Borders::ALL)
+        .border_style(Style::default().fg(Color::Rgb(58, 84, 110)))
+        .border_type(BorderType::Rounded);
+    let inner = card.inner(area);
+    frame.render_widget(card, area);
+    frame.render_widget(
+        Paragraph::new(vec![
+            Line::from(Span::styled(
+                label,
+                Style::default()
+                    .fg(Color::White)
+                    .add_modifier(Modifier::BOLD),
+            )),
+            Line::from(Span::styled(
+                loading_bar(tick, inner.width as usize),
+                Style::default().fg(Color::LightCyan),
+            )),
+            Line::from(Span::styled(
+                loading_status(tick),
+                Style::default().fg(Color::Gray),
+            )),
+        ])
+        .alignment(Alignment::Center)
+        .wrap(Wrap { trim: true }),
+        inner,
+    );
+}
+
 fn render_news(frame: &mut Frame<'_>, app: &App, area: Rect) {
     let block = panel_block("BBC Headlines", app.focus == Pane::News);
     let inner = block.inner(area);
     frame.render_widget(block, area);
+
+    if !app.news_loaded {
+        frame.render_widget(
+            Paragraph::new(vec![
+                Line::from(Span::styled(
+                    "Loading BBC headlines",
+                    Style::default()
+                        .fg(Color::White)
+                        .add_modifier(Modifier::BOLD),
+                )),
+                Line::from(Span::styled(
+                    loading_bar(app.animation_tick, inner.width as usize),
+                    Style::default().fg(Color::LightCyan),
+                )),
+                Line::from(Span::styled(
+                    "The news list will become selectable as soon as the feed lands.",
+                    Style::default().fg(Color::Gray),
+                )),
+            ])
+            .alignment(Alignment::Center)
+            .wrap(Wrap { trim: true }),
+            inner,
+        );
+        return;
+    }
 
     let items: Vec<ListItem> = app
         .dashboard
@@ -1079,13 +1551,34 @@ fn render_space(frame: &mut Frame<'_>, app: &App, area: Rect) {
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
+    if !app.space_loaded {
+        frame.render_widget(
+            Paragraph::new(vec![
+                Line::from(Span::styled(
+                    "Loading ISS telemetry and space news",
+                    Style::default()
+                        .fg(Color::White)
+                        .add_modifier(Modifier::BOLD),
+                )),
+                Line::from(Span::styled(
+                    loading_bar(app.animation_tick, inner.width as usize),
+                    Style::default().fg(Color::LightCyan),
+                )),
+                Line::from(Span::styled(
+                    "The summary lands first. The orbital path loads when you open the detail view.",
+                    Style::default().fg(Color::Gray),
+                )),
+            ])
+            .alignment(Alignment::Center)
+            .wrap(Wrap { trim: true }),
+            inner,
+        );
+        return;
+    }
+
     let sections = Layout::default()
         .direction(Direction::Vertical)
-        .constraints([
-            Constraint::Length(4),
-            Constraint::Min(8),
-            Constraint::Length(7),
-        ])
+        .constraints([Constraint::Length(5), Constraint::Min(5)])
         .split(inner);
 
     let space = &app.dashboard.space;
@@ -1100,9 +1593,6 @@ fn render_space(frame: &mut Frame<'_>, app: &App, area: Rect) {
         Line::from(vec![
             Span::styled("Lat/Lon ", Style::default().fg(Color::DarkGray)),
             Span::raw(format!("{:+.2} / {:+.2}", space.latitude, space.longitude)),
-            Span::raw("   "),
-            Span::styled("Orbit ", Style::default().fg(Color::DarkGray)),
-            Span::raw("90m"),
         ]),
         Line::from(vec![
             Span::styled("Alt ", Style::default().fg(Color::DarkGray)),
@@ -1121,28 +1611,19 @@ fn render_space(frame: &mut Frame<'_>, app: &App, area: Rect) {
             Span::styled("Footprint ", Style::default().fg(Color::DarkGray)),
             Span::raw(format!("{:.0} km", space.footprint_km)),
         ]),
+        Line::from(Span::styled(
+            "Enter for ISS map + space headlines",
+            Style::default().fg(Color::LightCyan),
+        )),
     ])
     .wrap(Wrap { trim: true });
     frame.render_widget(header, sections[0]);
-
-    let map_lines = render_iss_map(space.latitude, space.longitude, sections[1].width as usize);
-    frame.render_widget(
-        Paragraph::new(map_lines)
-            .block(
-                Block::default()
-                    .borders(Borders::TOP)
-                    .border_style(Style::default().fg(Color::Rgb(40, 52, 69)))
-                    .title(" ISS Ground Track "),
-            )
-            .wrap(Wrap { trim: true }),
-        sections[1],
-    );
 
     let headline_items: Vec<ListItem> = space
         .headlines
         .iter()
         .enumerate()
-        .take(sections[2].height.saturating_sub(1) as usize)
+        .take(sections[1].height.saturating_sub(1) as usize)
         .map(|(index, headline)| {
             let style = if index == app.selected_space_news {
                 Style::default()
@@ -1161,11 +1642,11 @@ fn render_space(frame: &mut Frame<'_>, app: &App, area: Rect) {
                     Span::styled(headline.title.as_str(), style),
                 ]),
                 Line::from(Span::styled(
-                    trim_label(&headline.summary, sections[2].width as usize),
+                    trim_label(&headline.summary, sections[1].width as usize),
                     Style::default().fg(Color::Gray),
                 )),
                 Line::from(Span::styled(
-                    trim_label(&headline.published, sections[2].width as usize),
+                    trim_label(&headline.published, sections[1].width as usize),
                     Style::default().fg(Color::DarkGray),
                 )),
             ])
@@ -1178,31 +1659,69 @@ fn render_space(frame: &mut Frame<'_>, app: &App, area: Rect) {
                 .border_style(Style::default().fg(Color::Rgb(40, 52, 69)))
                 .title(" Space News "),
         ),
-        sections[2],
+        sections[1],
     );
 }
 
 fn render_table(frame: &mut Frame<'_>, app: &App, area: Rect) {
-    let league_label = app.football_league.active_label(&app.dashboard);
+    let league_label = app.active_league_name();
     let date_hint = app
-        .dashboard
-        .football_snapshot
-        .as_deref()
+        .active_football_snapshot()
         .unwrap_or(league_label.as_str());
     let title = format!("{} Table  |  {}  |  [ / ] league", league_label, date_hint);
     let block = panel_block(&title, app.focus == Pane::Table);
     let inner = block.inner(area);
     frame.render_widget(block, area);
+    let table_area = Rect {
+        x: inner.x,
+        y: inner.y,
+        width: inner.width.saturating_sub(1),
+        height: inner.height,
+    };
 
-    let header = Row::new(vec!["#", "Club", "P", "W", "D", "L", "GD", "Pts"])
-        .style(
-            Style::default()
-                .fg(Color::Rgb(136, 180, 222))
-                .add_modifier(Modifier::BOLD),
-        )
-        .height(1);
+    if !app.football_loaded || app.active_table().is_empty() {
+        frame.render_widget(
+            Paragraph::new(vec![
+                Line::from(Span::styled(
+                    "Loading league table",
+                    Style::default()
+                        .fg(Color::White)
+                        .add_modifier(Modifier::BOLD),
+                )),
+                Line::from(Span::styled(
+                    loading_bar(app.animation_tick, table_area.width as usize),
+                    Style::default().fg(Color::LightCyan),
+                )),
+                Line::from(Span::styled(
+                    "The live league cache will appear here once the first refresh completes.",
+                    Style::default().fg(Color::Gray),
+                )),
+            ])
+            .alignment(Alignment::Center)
+            .wrap(Wrap { trim: true }),
+            table_area,
+        );
+        return;
+    }
 
-    let rows = app.dashboard.table.iter().enumerate().map(|(index, team)| {
+    let header = Row::new(vec![
+        Cell::from(Line::from("#").alignment(Alignment::Left)),
+        Cell::from(Line::from("Club").alignment(Alignment::Left)),
+        Cell::from(Line::from("P").alignment(Alignment::Right)),
+        Cell::from(Line::from("W").alignment(Alignment::Right)),
+        Cell::from(Line::from("D").alignment(Alignment::Right)),
+        Cell::from(Line::from("L").alignment(Alignment::Right)),
+        Cell::from(Line::from("GD").alignment(Alignment::Right)),
+        Cell::from(Line::from("Pts").alignment(Alignment::Right)),
+    ])
+    .style(
+        Style::default()
+            .fg(Color::Rgb(136, 180, 222))
+            .add_modifier(Modifier::BOLD),
+    )
+    .height(1);
+
+    let rows = app.active_table().iter().enumerate().map(|(index, team)| {
         let style = if index == app.selected_team {
             Style::default()
                 .fg(Color::Black)
@@ -1212,14 +1731,14 @@ fn render_table(frame: &mut Frame<'_>, app: &App, area: Rect) {
             Style::default().fg(Color::White)
         };
         Row::new(vec![
-            Cell::from(team.rank.to_string()),
-            Cell::from(trim_label(&team.team, inner.width as usize / 2)),
-            Cell::from(team.played.to_string()),
-            Cell::from(team.won.to_string()),
-            Cell::from(team.drawn.to_string()),
-            Cell::from(team.lost.to_string()),
-            Cell::from(team.goal_diff.to_string()),
-            Cell::from(team.points.to_string()),
+            Cell::from(Line::from(team.rank.to_string()).alignment(Alignment::Left)),
+            Cell::from(Line::from(team.team.clone()).alignment(Alignment::Left)),
+            Cell::from(Line::from(team.played.to_string()).alignment(Alignment::Right)),
+            Cell::from(Line::from(team.won.to_string()).alignment(Alignment::Right)),
+            Cell::from(Line::from(team.drawn.to_string()).alignment(Alignment::Right)),
+            Cell::from(Line::from(team.lost.to_string()).alignment(Alignment::Right)),
+            Cell::from(Line::from(team.goal_diff.to_string()).alignment(Alignment::Right)),
+            Cell::from(Line::from(team.points.to_string()).alignment(Alignment::Right)),
         ])
         .style(style)
         .height(1)
@@ -1229,7 +1748,7 @@ fn render_table(frame: &mut Frame<'_>, app: &App, area: Rect) {
         rows,
         [
             Constraint::Length(3),
-            Constraint::Length(18),
+            Constraint::Min(16),
             Constraint::Length(3),
             Constraint::Length(3),
             Constraint::Length(3),
@@ -1241,21 +1760,42 @@ fn render_table(frame: &mut Frame<'_>, app: &App, area: Rect) {
     .header(header)
     .column_spacing(1);
 
-    frame.render_widget(table, inner);
+    frame.render_widget(table, table_area);
 }
 
 fn render_scores(frame: &mut Frame<'_>, app: &App, area: Rect) {
-    let title = format!(
-        "{} Scores  |  [ / ] league",
-        app.football_league.active_label(&app.dashboard)
-    );
+    let title = format!("{} Scores  |  [ / ] league", app.active_league_name());
     let block = panel_block(&title, app.focus == Pane::Scores);
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
+    if !app.football_loaded || app.active_matches().is_empty() {
+        frame.render_widget(
+            Paragraph::new(vec![
+                Line::from(Span::styled(
+                    "Loading live scores",
+                    Style::default()
+                        .fg(Color::White)
+                        .add_modifier(Modifier::BOLD),
+                )),
+                Line::from(Span::styled(
+                    loading_bar(app.animation_tick, inner.width as usize),
+                    Style::default().fg(Color::LightCyan),
+                )),
+                Line::from(Span::styled(
+                    "Fixtures and live scores will appear here as soon as the league bundle lands.",
+                    Style::default().fg(Color::Gray),
+                )),
+            ])
+            .alignment(Alignment::Center)
+            .wrap(Wrap { trim: true }),
+            inner,
+        );
+        return;
+    }
+
     let match_items: Vec<ListItem> = app
-        .dashboard
-        .matches
+        .active_matches()
         .iter()
         .take(inner.height.saturating_sub(1) as usize)
         .map(render_match_item)
@@ -1267,6 +1807,31 @@ fn render_cricket(frame: &mut Frame<'_>, app: &App, area: Rect) {
     let block = panel_block("England Cricket", app.focus == Pane::Cricket);
     let inner = block.inner(area);
     frame.render_widget(block, area);
+
+    if !app.cricket_loaded {
+        frame.render_widget(
+            Paragraph::new(vec![
+                Line::from(Span::styled(
+                    "Loading England cricket",
+                    Style::default()
+                        .fg(Color::White)
+                        .add_modifier(Modifier::BOLD),
+                )),
+                Line::from(Span::styled(
+                    loading_bar(app.animation_tick, inner.width as usize),
+                    Style::default().fg(Color::LightCyan),
+                )),
+                Line::from(Span::styled(
+                    "This pane will switch to the current England status as soon as the match feed responds.",
+                    Style::default().fg(Color::Gray),
+                )),
+            ])
+            .alignment(Alignment::Center)
+            .wrap(Wrap { trim: true }),
+            inner,
+        );
+        return;
+    }
 
     let cricket_widget = Paragraph::new(render_cricket_text(&app.dashboard.cricket))
         .alignment(Alignment::Left)
@@ -1290,6 +1855,35 @@ fn render_economy(frame: &mut Frame<'_>, app: &App, area: Rect) {
         .split(inner);
 
     let economy = &app.dashboard.economy;
+    if !app.economy_loaded
+        || economy.easy_access_isa.is_empty()
+            && economy.fixed_isa.is_empty()
+            && economy.mortgages.is_empty()
+            && economy.business_headlines.is_empty()
+    {
+        frame.render_widget(
+            Paragraph::new(vec![
+                Line::from(Span::styled(
+                    "Loading UK economy feeds",
+                    Style::default()
+                        .fg(Color::White)
+                        .add_modifier(Modifier::BOLD),
+                )),
+                Line::from(Span::styled(
+                    loading_bar(app.animation_tick, inner.width as usize),
+                    Style::default().fg(Color::LightCyan),
+                )),
+                Line::from(Span::styled(
+                    economy.summary.as_str(),
+                    Style::default().fg(Color::Gray),
+                )),
+            ])
+            .alignment(Alignment::Center)
+            .wrap(Wrap { trim: true }),
+            inner,
+        );
+        return;
+    }
     let inflation = Paragraph::new(vec![
         Line::from(vec![
             Span::styled("ONS ", Style::default().fg(Color::LightCyan)),
@@ -1442,6 +2036,34 @@ fn render_f1_summary(frame: &mut Frame<'_>, app: &App, area: Rect) {
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
+    if !app.f1_loaded
+        || app.dashboard.f1.driver_standings.is_empty()
+            && app.dashboard.f1.constructor_standings.is_empty()
+    {
+        frame.render_widget(
+            Paragraph::new(vec![
+                Line::from(Span::styled(
+                    "Loading Formula 1 board",
+                    Style::default()
+                        .fg(Color::White)
+                        .add_modifier(Modifier::BOLD),
+                )),
+                Line::from(Span::styled(
+                    loading_bar(app.animation_tick, inner.width as usize),
+                    Style::default().fg(Color::LightCyan),
+                )),
+                Line::from(Span::styled(
+                    "Standings, results and next races will appear after the first refresh.",
+                    Style::default().fg(Color::Gray),
+                )),
+            ])
+            .alignment(Alignment::Center)
+            .wrap(Wrap { trim: true }),
+            inner,
+        );
+        return;
+    }
+
     let chunks = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
@@ -1560,9 +2182,24 @@ fn render_team_detail_overlay(frame: &mut Frame<'_>, app: &App, area: Rect) {
     frame.render_widget(block, popup);
 
     let Some(detail) = app.team_detail.as_ref() else {
-        let loading = Paragraph::new("Loading season results and fixtures...")
-            .alignment(Alignment::Center)
-            .style(Style::default().fg(Color::White));
+        let loading = Paragraph::new(vec![
+            Line::from(Span::styled(
+                "Loading season results and fixtures...",
+                Style::default()
+                    .fg(Color::White)
+                    .add_modifier(Modifier::BOLD),
+            )),
+            Line::from(Span::styled(
+                loading_bar(app.animation_tick, inner.width as usize),
+                Style::default().fg(Color::LightCyan),
+            )),
+            Line::from(Span::styled(
+                "This team is being warmed into the football cache so future opens are immediate.",
+                Style::default().fg(Color::Gray),
+            )),
+        ])
+        .alignment(Alignment::Center)
+        .wrap(Wrap { trim: true });
         frame.render_widget(loading, inner);
         return;
     };
@@ -1682,6 +2319,195 @@ fn render_news_detail_overlay(frame: &mut Frame<'_>, app: &App, area: Rect) {
             .wrap(Wrap { trim: true })
             .alignment(Alignment::Left),
         inner,
+    );
+}
+
+fn render_space_detail_overlay(frame: &mut Frame<'_>, app: &App, area: Rect) {
+    let popup = centered_rect(90, 86, area);
+    frame.render_widget(Clear, popup);
+
+    let block = overlay_block(" Space Desk ");
+    let inner = block.inner(popup);
+    frame.render_widget(block, popup);
+
+    let sections = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([
+            Constraint::Length(4),
+            Constraint::Min(16),
+            Constraint::Length(2),
+        ])
+        .split(inner);
+
+    let space = &app.dashboard.space;
+    let header = Paragraph::new(vec![
+        Line::from(vec![
+            Span::styled("ISS fix ", Style::default().fg(Color::LightCyan)),
+            Span::raw(space.timestamp_gmt.as_str()),
+            Span::raw("   "),
+            Span::styled("Lat/Lon ", Style::default().fg(Color::DarkGray)),
+            Span::raw(format!("{:+.2} / {:+.2}", space.latitude, space.longitude)),
+        ]),
+        Line::from(vec![
+            Span::styled("Alt ", Style::default().fg(Color::DarkGray)),
+            Span::raw(format!("{:.0} km", space.altitude_km)),
+            Span::raw("   "),
+            Span::styled("Vel ", Style::default().fg(Color::DarkGray)),
+            Span::raw(format!("{:.0} km/h", space.velocity_kmh)),
+            Span::raw("   "),
+            Span::styled("Visibility ", Style::default().fg(Color::DarkGray)),
+            Span::styled(space.visibility.as_str(), Style::default().fg(Color::Yellow)),
+        ]),
+        Line::from(Span::styled(
+            "The green line is sampled from recent and predicted ISS positions around the live fix. Select a headline below and press Enter for article detail.",
+            Style::default().fg(Color::Gray),
+        )),
+    ])
+    .wrap(Wrap { trim: true });
+    frame.render_widget(header, sections[0]);
+
+    let body = Layout::default()
+        .direction(Direction::Horizontal)
+        .constraints([Constraint::Percentage(64), Constraint::Percentage(36)])
+        .split(sections[1]);
+
+    let orbit_points = if space.track_points.is_empty() {
+        vec![(space.longitude, space.latitude)]
+    } else {
+        space.track_points.clone()
+    };
+    let dense_orbit_points = densify_track(&orbit_points);
+    let moving_east = iss_moving_east(&dense_orbit_points);
+    let arrow_label = if moving_east { ">>>" } else { "<<<" };
+    let orbit_segments = orbit_segments(&dense_orbit_points);
+    let orbit_draw_points = orbit_display_points(&orbit_segments);
+    let map = Canvas::default()
+        .block(
+            Block::default()
+                .borders(Borders::ALL)
+                .border_type(BorderType::Rounded)
+                .title(" ISS Global Map ")
+                .border_style(Style::default().fg(Color::Rgb(58, 84, 110))),
+        )
+        .x_bounds([-180.0, 180.0])
+        .y_bounds([-90.0, 90.0])
+        .paint(|ctx| {
+            ctx.draw(&Map {
+                color: Color::Rgb(56, 86, 110),
+                resolution: MapResolution::High,
+            });
+            for (start, end) in &orbit_segments {
+                ctx.draw(&CanvasLine {
+                    x1: start.0,
+                    y1: start.1,
+                    x2: end.0,
+                    y2: end.1,
+                    color: Color::LightGreen,
+                });
+            }
+            if !space.track_points.is_empty() {
+                ctx.draw(&Points {
+                    coords: orbit_draw_points.as_slice(),
+                    color: Color::LightGreen,
+                });
+            }
+            ctx.draw(&CanvasLine {
+                x1: wrap_longitude(space.longitude - 3.0),
+                y1: space.latitude,
+                x2: wrap_longitude(space.longitude + 3.0),
+                y2: space.latitude,
+                color: Color::Red,
+            });
+            ctx.draw(&CanvasLine {
+                x1: space.longitude,
+                y1: (space.latitude - 2.2).clamp(-89.0, 89.0),
+                x2: space.longitude,
+                y2: (space.latitude + 2.2).clamp(-89.0, 89.0),
+                color: Color::Red,
+            });
+            ctx.draw(&Points {
+                coords: &[(space.longitude, space.latitude)],
+                color: Color::Red,
+            });
+            ctx.print(
+                wrap_longitude(if moving_east {
+                    space.longitude - 8.0
+                } else {
+                    space.longitude + 2.0
+                }),
+                (space.latitude + 3.0).clamp(-86.0, 86.0),
+                Span::styled(
+                    arrow_label,
+                    Style::default().fg(Color::Red).add_modifier(Modifier::BOLD),
+                ),
+            );
+        });
+    frame.render_widget(map, body[0]);
+
+    let items: Vec<ListItem> = space
+        .headlines
+        .iter()
+        .enumerate()
+        .take(body[1].height.saturating_sub(1) as usize)
+        .map(|(index, headline)| {
+            let style = if index == app.selected_space_news {
+                Style::default()
+                    .fg(Color::Black)
+                    .bg(Color::Rgb(114, 224, 219))
+                    .add_modifier(Modifier::BOLD)
+            } else {
+                Style::default().fg(Color::White)
+            };
+            ListItem::new(vec![
+                Line::from(Span::styled(
+                    trim_label(&headline.title, sections[2].width as usize),
+                    style,
+                )),
+                Line::from(Span::styled(
+                    trim_label(&headline.published, sections[2].width as usize),
+                    Style::default().fg(Color::DarkGray),
+                )),
+            ])
+        })
+        .collect();
+    frame.render_widget(
+        List::new(items).block(
+            Block::default()
+                .borders(Borders::ALL)
+                .border_type(BorderType::Rounded)
+                .title(" Space Headlines ")
+                .border_style(Style::default().fg(Color::Rgb(58, 84, 110))),
+        ),
+        body[1],
+    );
+
+    let mut footer_lines = vec![Line::from(Span::styled(
+        format!(
+            "Track: sampled ISS ground path, red {} = direction of travel. `j` / `k` selects headlines, `Enter` opens story detail, `b` returns.",
+            arrow_label
+        ),
+        Style::default().fg(Color::DarkGray),
+    ))];
+    if app.iss_refresh_in_flight && space.track_points.is_empty() {
+        footer_lines.push(Line::from(vec![
+            Span::styled(
+                "Loading orbital path... ",
+                Style::default().fg(Color::White),
+            ),
+            Span::styled(
+                loading_bar(app.animation_tick, sections[2].width as usize / 2),
+                Style::default().fg(Color::LightGreen),
+            ),
+        ]));
+    } else {
+        footer_lines.push(Line::from(Span::styled(
+            "Orbital path loaded from sampled ISS positions around the current fix.",
+            Style::default().fg(Color::Gray),
+        )));
+    }
+    frame.render_widget(
+        Paragraph::new(footer_lines).wrap(Wrap { trim: true }),
+        sections[2],
     );
 }
 
@@ -2055,7 +2881,7 @@ fn render_footer(frame: &mut Frame<'_>, app: &App, area: Rect) {
             Span::raw("   "),
             Span::styled("Keys ", Style::default().fg(Color::DarkGray)),
             Span::raw(
-                "Tab/h/l panes  j/k lists  [/] markets-or-league  Enter detail  r refresh  q quit",
+                "Tab/h/l panes  j/k lists  [/] markets-or-league  Enter detail  r refresh all  q quit",
             ),
         ]),
         Line::from(Span::styled(
@@ -2134,58 +2960,160 @@ fn render_cricket_text(cricket: &CricketStatus) -> Vec<Line<'_>> {
     ]
 }
 
-fn render_iss_map(latitude: f64, longitude: f64, width: usize) -> Vec<Line<'static>> {
-    let map_width = width.saturating_sub(4).clamp(24, 44);
-    let map_height = 7usize;
-    let mut grid = vec![vec![' '; map_width]; map_height];
+fn loading_status(tick: usize) -> &'static str {
+    match tick % 4 {
+        0 => "Loading",
+        1 => "Loading.",
+        2 => "Loading..",
+        _ => "Loading...",
+    }
+}
 
-    for (y, row) in grid.iter_mut().enumerate() {
-        for (x, cell) in row.iter_mut().enumerate() {
-            if y == map_height / 2 {
-                *cell = '-';
-            } else if x == map_width / 4 || x == map_width / 2 || x == (map_width * 3) / 4 {
-                *cell = ':';
-            } else {
-                *cell = '.';
-            }
+fn loading_bar(tick: usize, width: usize) -> String {
+    let usable = width.saturating_sub(8).clamp(8, 24);
+    let filled = (tick % (usable + 1)).min(usable);
+    let mut bar = String::from("[");
+    for index in 0..usable {
+        if index < filled {
+            bar.push('=');
+        } else {
+            bar.push('·');
+        }
+    }
+    bar.push(']');
+    bar
+}
+
+fn densify_track(track: &[(f64, f64)]) -> Vec<(f64, f64)> {
+    if track.len() < 2 {
+        return track.to_vec();
+    }
+
+    let mut dense = Vec::with_capacity(track.len() * 6);
+    for segment in track.windows(2) {
+        let [start, end] = segment else {
+            continue;
+        };
+        let mut delta_lon = end.0 - start.0;
+        if delta_lon > 180.0 {
+            delta_lon -= 360.0;
+        } else if delta_lon < -180.0 {
+            delta_lon += 360.0;
+        }
+        let delta_lat = end.1 - start.1;
+        let steps = ((delta_lon.abs().max(delta_lat.abs()) / 0.35).ceil() as usize).clamp(1, 64);
+        for step in 0..steps {
+            let fraction = step as f64 / steps as f64;
+            dense.push((
+                wrap_longitude(start.0 + delta_lon * fraction),
+                (start.1 + delta_lat * fraction).clamp(-89.5, 89.5),
+            ));
         }
     }
 
-    let phase = (latitude / ISS_INCLINATION_DEG).clamp(-1.0, 1.0).asin();
-    for step in -15..=15 {
-        let lon = wrap_longitude(longitude + step as f64 * ISS_GROUND_TRACK_STEP_DEG);
-        let lat = ISS_INCLINATION_DEG
-            * (phase + (step as f64 * ISS_GROUND_TRACK_STEP_DEG).to_radians()).sin();
-        let (x, y) = map_point(map_width, map_height, lat, lon);
-        grid[y][x] = if step < 0 { '+' } else { '*' };
+    if let Some(last) = track.last() {
+        dense.push((wrap_longitude(last.0), last.1.clamp(-89.5, 89.5)));
     }
+    dense
+}
 
-    let (iss_x, iss_y) = map_point(map_width, map_height, latitude, longitude);
-    grid[iss_y][iss_x] = '@';
-
-    let mut lines = Vec::new();
-    let compass_padding = map_width.saturating_sub(2);
-    lines.push(Line::from(Span::styled(
-        format!("W{:>width$}E", "", width = compass_padding),
-        Style::default().fg(Color::DarkGray),
-    )));
-    for row in grid {
-        let rendered: String = row.into_iter().collect();
-        lines.push(Line::from(Span::styled(
-            format!("[{}]", rendered),
-            Style::default().fg(Color::Rgb(136, 180, 222)),
-        )));
+fn shortest_longitude_delta(start: f64, end: f64) -> f64 {
+    let mut delta = end - start;
+    if delta > 180.0 {
+        delta -= 360.0;
+    } else if delta < -180.0 {
+        delta += 360.0;
     }
-    lines.push(Line::from(vec![
-        Span::styled("Legend ", Style::default().fg(Color::DarkGray)),
-        Span::styled("@", Style::default().fg(Color::LightCyan)),
-        Span::raw(" ISS  "),
-        Span::styled("+", Style::default().fg(Color::Gray)),
-        Span::raw(" past  "),
-        Span::styled("*", Style::default().fg(Color::LightGreen)),
-        Span::raw(" next"),
-    ]));
-    lines
+    delta
+}
+
+fn orbit_segments(track: &[(f64, f64)]) -> Vec<((f64, f64), (f64, f64))> {
+    let mut segments = Vec::new();
+    let boundary_inset = 179.4;
+    let edge_stub = 0.45;
+    for pair in track.windows(2) {
+        let [start, end] = pair else {
+            continue;
+        };
+        let start_lon = wrap_longitude(start.0);
+        let start_lat = start.1.clamp(-89.5, 89.5);
+        let end_lat = end.1.clamp(-89.5, 89.5);
+        let delta_lon = shortest_longitude_delta(start_lon, end.0);
+        let end_unwrapped = start_lon + delta_lon;
+
+        if delta_lon.abs() < f64::EPSILON {
+            segments.push(((start_lon, start_lat), (start_lon, end_lat)));
+            continue;
+        }
+
+        if end_unwrapped > 180.0 {
+            let boundary_lon = boundary_inset;
+            let fraction = ((boundary_lon - start_lon) / delta_lon).clamp(0.0, 1.0);
+            let boundary_lat = start_lat + (end_lat - start_lat) * fraction;
+            segments.push(((start_lon, start_lat), (boundary_lon, boundary_lat)));
+            segments.push((
+                (boundary_lon, boundary_lat),
+                (180.0 - edge_stub, boundary_lat),
+            ));
+            segments.push((
+                (-180.0 + edge_stub, boundary_lat),
+                (-boundary_inset, boundary_lat),
+            ));
+            segments.push((
+                (-boundary_inset, boundary_lat),
+                (wrap_longitude(end_unwrapped), end_lat),
+            ));
+        } else if end_unwrapped < -180.0 {
+            let boundary_lon = -boundary_inset;
+            let fraction = ((boundary_lon - start_lon) / delta_lon).clamp(0.0, 1.0);
+            let boundary_lat = start_lat + (end_lat - start_lat) * fraction;
+            segments.push(((start_lon, start_lat), (boundary_lon, boundary_lat)));
+            segments.push((
+                (boundary_lon, boundary_lat),
+                (-180.0 + edge_stub, boundary_lat),
+            ));
+            segments.push((
+                (180.0 - edge_stub, boundary_lat),
+                (boundary_inset, boundary_lat),
+            ));
+            segments.push((
+                (boundary_inset, boundary_lat),
+                (wrap_longitude(end_unwrapped), end_lat),
+            ));
+        } else {
+            segments.push(((start_lon, start_lat), (end_unwrapped, end_lat)));
+        }
+    }
+    segments
+}
+
+fn orbit_display_points(segments: &[((f64, f64), (f64, f64))]) -> Vec<(f64, f64)> {
+    let mut points = Vec::with_capacity(segments.len() * 8);
+    for (start, end) in segments {
+        let delta_lon = end.0 - start.0;
+        let delta_lat = end.1 - start.1;
+        let steps = ((delta_lon.abs().max(delta_lat.abs()) / 0.25).ceil() as usize).clamp(1, 96);
+        for step in 0..=steps {
+            let fraction = step as f64 / steps as f64;
+            points.push((
+                wrap_longitude(start.0 + delta_lon * fraction),
+                (start.1 + delta_lat * fraction).clamp(-89.5, 89.5),
+            ));
+        }
+    }
+    points
+}
+
+fn iss_moving_east(track: &[(f64, f64)]) -> bool {
+    let center = track.len() / 2;
+    let Some(current) = track.get(center) else {
+        return true;
+    };
+    let Some(next) = track.get(center.saturating_add(1)) else {
+        return true;
+    };
+    let delta = shortest_longitude_delta(current.0, next.0);
+    delta >= 0.0
 }
 
 fn wrap_longitude(longitude: f64) -> f64 {
@@ -2197,15 +3125,6 @@ fn wrap_longitude(longitude: f64) -> f64 {
         value += 360.0;
     }
     value
-}
-
-fn map_point(width: usize, height: usize, latitude: f64, longitude: f64) -> (usize, usize) {
-    let x = (((longitude + 180.0) / 360.0) * (width.saturating_sub(1)) as f64).round() as usize;
-    let y = (((90.0 - latitude) / 180.0) * (height.saturating_sub(1)) as f64).round() as usize;
-    (
-        x.min(width.saturating_sub(1)),
-        y.min(height.saturating_sub(1)),
-    )
 }
 
 fn centered_rect(percent_x: u16, percent_y: u16, rect: Rect) -> Rect {

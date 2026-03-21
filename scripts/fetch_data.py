@@ -33,6 +33,7 @@ FOOTBALL_LEAGUES = [
     ("league-two", "League Two"),
     ("scottish-premiership", "Scottish Premiership"),
 ]
+MARKET_RANGES = ["1D", "1W", "1M", "3M", "6M", "1Y", "5Y"]
 
 
 def fetch_text(url: str) -> str:
@@ -825,49 +826,65 @@ def fetch_f1_data() -> tuple[str, list[tuple[int, str, str, int]], list[tuple[in
 
 
 def print_dashboard(range_code: str, league_code: str) -> None:
-    for symbol, label, price, change_pct, period_label, start_label, end_label, low, high, series in fetch_stocks(range_code):
-        encoded = ",".join(f"{value:.4f}" for value in series)
-        print(
-            f"STOCK|{safe(symbol)}|{safe(label)}|{price:.2f}|{change_pct:.2f}|{safe(period_label)}|{safe(start_label)}|{safe(end_label)}|{low:.4f}|{high:.4f}|{encoded}"
-        )
+    print_markets()
+    print_headlines_feed()
+    print_football()
+    print_cricket_feed()
+    print_space_feed()
+    print_economy_feed()
+    print_f1_feed()
+    print(f"UPDATED|{safe(datetime.now().strftime('%Y-%m-%d %H:%M:%S'))}")
 
+
+def print_markets() -> None:
+    for market_range in MARKET_RANGES:
+        for symbol, label, price, change_pct, period_label, start_label, end_label, low, high, series in fetch_stocks(market_range):
+            encoded = ",".join(f"{value:.4f}" for value in series)
+            print(
+                f"STOCK|{safe(market_range)}|{safe(symbol)}|{safe(label)}|{price:.2f}|{change_pct:.2f}|{safe(period_label)}|{safe(start_label)}|{safe(end_label)}|{low:.4f}|{high:.4f}|{encoded}"
+            )
+
+
+def print_headlines_feed() -> None:
     for headline in fetch_headlines():
         print(
             f"HEADLINE|{safe(headline.title)}|{safe(headline.summary)}|{safe(headline.published)}|{safe(headline.link)}"
         )
 
-    if league_code == "auto":
-        league_slug, league_name = detect_coventry_league()
-    else:
-        league_slug = league_code
-        league_name = next(
-            (name for slug, name in FOOTBALL_LEAGUES if slug == league_slug),
-            slugify_label(league_slug),
-        )
-    snapshot, table_rows, matches = fetch_league_overview(league_slug)
-    print(f"LEAGUE|{safe(league_slug)}|{safe(league_name)}")
-    print(f"FOOTDATE|{safe(snapshot)}")
-    for row in table_rows:
-        print(
-            "TABLE|{rank}|{team}|{played}|{won}|{drawn}|{lost}|{gd}|{points}|{slug}".format(
-                rank=row[0],
-                team=safe(row[1]),
-                played=row[2],
-                won=row[3],
-                drawn=row[4],
-                lost=row[5],
-                gd=row[6],
-                points=row[7],
-                slug=safe(row[8]),
+
+def print_football() -> None:
+    current_league_slug, current_league_name = detect_coventry_league()
+    print(f"LEAGUECURRENT|{safe(current_league_slug)}|{safe(current_league_name)}")
+    for league_slug, league_name in FOOTBALL_LEAGUES:
+        snapshot, table_rows, matches = fetch_league_overview(league_slug)
+        print(f"LEAGUE|{safe(league_slug)}|{safe(league_name)}")
+        print(f"FOOTDATE|{safe(league_slug)}|{safe(snapshot)}")
+        for row in table_rows:
+            print(
+                "TABLE|{league}|{rank}|{team}|{played}|{won}|{drawn}|{lost}|{gd}|{points}|{slug}".format(
+                    league=safe(league_slug),
+                    rank=row[0],
+                    team=safe(row[1]),
+                    played=row[2],
+                    won=row[3],
+                    drawn=row[4],
+                    lost=row[5],
+                    gd=row[6],
+                    points=row[7],
+                    slug=safe(row[8]),
+                )
             )
-        )
 
-    for status, when, summary in matches:
-        print(f"MATCH|{safe(status)}|{safe(when)}|{safe(summary)}")
+        for status, when, summary in matches:
+            print(f"MATCH|{safe(league_slug)}|{safe(status)}|{safe(when)}|{safe(summary)}")
 
+
+def print_cricket_feed() -> None:
     status, summary, detail = detect_cricket()
     print(f"CRICKET|{safe(status)}|{safe(summary)}|{safe(detail)}")
 
+
+def print_space_feed() -> None:
     try:
         timestamp, lat, lon, altitude, velocity, visibility, footprint = fetch_space_data()
         print(
@@ -880,6 +897,8 @@ def print_dashboard(range_code: str, league_code: str) -> None:
     except Exception:
         print("SPACEISS|ISS feed unavailable|0|0|0|0|unknown|0")
 
+
+def print_economy_feed() -> None:
     try:
         release, period, cpi, cpih, summary, easy_rates, fixed_rates, mortgages, business = fetch_economy_data()
         print(f"ECON|{safe(release)}|{safe(period)}|{safe(cpi)}|{safe(cpih)}|{safe(summary)}")
@@ -896,6 +915,8 @@ def print_dashboard(range_code: str, league_code: str) -> None:
     except Exception:
         print("ECON|UK economy feeds unavailable||--|--|Try refreshing in a moment.")
 
+
+def print_f1_feed() -> None:
     current_round, drivers, teams, completed_races, upcoming_races = fetch_f1_data()
     print(f"F1ROUND|{safe(current_round)}")
     for row in drivers:
@@ -908,8 +929,6 @@ def print_dashboard(range_code: str, league_code: str) -> None:
         )
     for race in upcoming_races[:6]:
         print(f"F1NEXT|{race[0]}|{safe(race[1])}|{safe(race[2])}|{safe(race[3])}")
-
-    print(f"UPDATED|{safe(datetime.now().strftime('%Y-%m-%d %H:%M:%S'))}")
 
 
 def print_team(team_slug: str, team_name: str) -> None:
@@ -933,9 +952,36 @@ def print_article(link: str) -> None:
         print(f"PARA|{safe(paragraph)}")
 
 
+def print_iss() -> None:
+    timestamp, lat, lon, altitude, velocity, visibility, footprint = fetch_space_data()
+    print(
+        f"SPACEISS|{safe(timestamp)}|{lat:.4f}|{lon:.4f}|{altitude:.2f}|{velocity:.2f}|{safe(visibility)}|{footprint:.2f}"
+    )
+    current_payload = fetch_json("https://api.wheretheiss.at/v1/satellites/25544")
+    current_ts = int(current_payload.get("timestamp") or 0)
+    offsets = list(range(-2700, 2701, 60))
+    timestamps = [current_ts + offset for offset in offsets]
+    for index in range(0, len(timestamps), 24):
+        chunk = timestamps[index : index + 24]
+        positions = fetch_json(
+            "https://api.wheretheiss.at/v1/satellites/25544/positions?timestamps={timestamps}&units=kilometers".format(
+                timestamps=",".join(str(value) for value in chunk)
+            )
+        )
+        if not isinstance(positions, list):
+            raise ValueError("unexpected ISS positions payload")
+        for point in positions:
+            print(
+                f"SPACEPOINT|{float(point.get('longitude') or 0.0):.4f}|{float(point.get('latitude') or 0.0):.4f}"
+            )
+
+
 def main(argv: list[str]) -> int:
     if len(argv) < 2:
-        print("usage: fetch_data.py dashboard | team <slug> <team_name> | news <url>", file=sys.stderr)
+        print(
+            "usage: fetch_data.py dashboard | markets | headlines | football | cricket | space | economy | f1 | team <slug> <team_name> | news <url> | iss",
+            file=sys.stderr,
+        )
         return 2
 
     command = argv[1]
@@ -943,11 +989,42 @@ def main(argv: list[str]) -> int:
         if command == "dashboard":
             print_dashboard(argv[2] if len(argv) >= 3 else "1W", argv[3] if len(argv) >= 4 else "auto")
             return 0
+        if command == "markets":
+            print_markets()
+            print(f"UPDATED|{safe(datetime.now().strftime('%Y-%m-%d %H:%M:%S'))}")
+            return 0
+        if command == "headlines":
+            print_headlines_feed()
+            print(f"UPDATED|{safe(datetime.now().strftime('%Y-%m-%d %H:%M:%S'))}")
+            return 0
+        if command == "football":
+            print_football()
+            print(f"UPDATED|{safe(datetime.now().strftime('%Y-%m-%d %H:%M:%S'))}")
+            return 0
+        if command == "cricket":
+            print_cricket_feed()
+            print(f"UPDATED|{safe(datetime.now().strftime('%Y-%m-%d %H:%M:%S'))}")
+            return 0
+        if command == "space":
+            print_space_feed()
+            print(f"UPDATED|{safe(datetime.now().strftime('%Y-%m-%d %H:%M:%S'))}")
+            return 0
+        if command == "economy":
+            print_economy_feed()
+            print(f"UPDATED|{safe(datetime.now().strftime('%Y-%m-%d %H:%M:%S'))}")
+            return 0
+        if command == "f1":
+            print_f1_feed()
+            print(f"UPDATED|{safe(datetime.now().strftime('%Y-%m-%d %H:%M:%S'))}")
+            return 0
         if command == "team" and len(argv) >= 4:
             print_team(argv[2], argv[3])
             return 0
         if command == "news" and len(argv) >= 3:
             print_article(argv[2])
+            return 0
+        if command == "iss":
+            print_iss()
             return 0
         print("invalid arguments", file=sys.stderr)
         return 2
