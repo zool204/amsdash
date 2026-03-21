@@ -1,4 +1,5 @@
-use std::path::PathBuf;
+use std::env;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 #[derive(Clone, Debug)]
@@ -436,12 +437,17 @@ pub fn fetch_iss_telemetry() -> Result<SpaceData, String> {
 }
 
 fn run_helper<const N: usize>(args: [&str; N]) -> Result<String, String> {
-    let script_path = helper_script_path();
+    let script_path = helper_script_path()?;
     let output = Command::new("python3")
-        .arg(script_path)
+        .arg(&script_path)
         .args(args)
         .output()
-        .map_err(|error| format!("failed to start helper: {error}"))?;
+        .map_err(|error| {
+            format!(
+                "failed to start python3 helper at {}: {error}",
+                script_path.display()
+            )
+        })?;
 
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
@@ -456,10 +462,47 @@ fn run_helper<const N: usize>(args: [&str; N]) -> Result<String, String> {
         .map_err(|error| format!("helper output was not utf-8: {error}"))
 }
 
-fn helper_script_path() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("scripts")
-        .join("fetch_data.py")
+fn helper_script_path() -> Result<PathBuf, String> {
+    let candidates = helper_script_candidates();
+
+    if let Some(path) = candidates.iter().find(|path| path.is_file()) {
+        return Ok(path.clone());
+    }
+
+    Err(format!(
+        "could not locate fetch_data.py; checked {}",
+        candidates
+            .into_iter()
+            .map(|path| path.display().to_string())
+            .collect::<Vec<_>>()
+            .join(", ")
+    ))
+}
+
+fn helper_script_candidates() -> Vec<PathBuf> {
+    let mut candidates = Vec::new();
+
+    if let Some(path) = env::var_os("AMSDASH_HELPER") {
+        candidates.push(PathBuf::from(path));
+    }
+
+    if let Ok(exe_path) = env::current_exe() {
+        if let Some(exe_dir) = exe_path.parent() {
+            candidates.push(exe_dir.join("fetch_data.py"));
+
+            if let Some(contents_dir) = exe_dir.parent() {
+                candidates.push(contents_dir.join("Resources").join("fetch_data.py"));
+            }
+        }
+    }
+
+    candidates.push(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("scripts")
+            .join("fetch_data.py"),
+    );
+
+    candidates
 }
 
 fn parse_markets(payload: &str) -> Result<Vec<MarketSnapshot>, String> {
