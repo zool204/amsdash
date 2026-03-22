@@ -859,15 +859,16 @@ def parse_form_rows(
     season_matches = []
     form_window = []
     for parsed_date, row_date, venue, opponent, competition, ko_score, title, match_path, attendance, scorers in parsed:
-        home_away = "vs" if venue == "H" else "@"
+        home_team = fallback_name if venue == "H" else opponent
+        away_team = opponent if venue == "H" else fallback_name
         is_non_league = "championship" not in competition.lower()
         score_match = re.search(r"(\d+)\s*-\s*(\d+)", title)
         if score_match:
-            left = int(score_match.group(1))
-            right = int(score_match.group(2))
-            team_score, opp_score = (left, right) if venue == "H" else (right, left)
+            home_score = int(score_match.group(1))
+            away_score = int(score_match.group(2))
+            team_score, opp_score = (home_score, away_score) if venue == "H" else (away_score, home_score)
             result = "W" if team_score > opp_score else "D" if team_score == opp_score else "L"
-            summary = f"{fallback_name} {team_score}-{opp_score} {opponent}"
+            summary = f"{home_team} {home_score}-{away_score} {away_team}"
             season_matches.append(
                 (
                     row_date,
@@ -884,7 +885,7 @@ def parse_form_rows(
         else:
             kickoff_match = re.search(r"(\d{1,2}(?:\.\d{2})?(?:am|pm))", ko_score, flags=re.I)
             kickoff = kickoff_match.group(1) if kickoff_match else "TBC"
-            summary = f"{fallback_name} {home_away} {opponent}"
+            summary = f"{home_team} v {away_team}"
             season_matches.append(
                 (
                     row_date,

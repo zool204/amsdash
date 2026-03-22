@@ -741,11 +741,16 @@ F1NEXT|3|Japanese Grand Prix|2026-03-29 05:00 GMT|2026-03-28 06:00 GMT\n";
         let payload = "\
 TEAM|Coventry City|W W D\n\
 GAME|12 Aug|Coventry City 2-1 Luton Town|W|FT|Championship|0|match/1|30123|Simms 2\n\
-GAME|15 Aug|Coventry City 1-0 Bristol Rovers|W|FT|EFL Cup|1|match/2|22011|Wright\n";
+GAME|15 Aug|Bristol Rovers 0-1 Coventry City|W|FT|EFL Cup|1|match/2|22011|Wright\n";
 
         let detail = parse_team_detail(payload).expect("team detail parsed");
         assert_eq!(detail.team, "Coventry City");
         assert_eq!(detail.season_matches.len(), 2);
+        assert_eq!(
+            detail.season_matches[1].summary,
+            "Bristol Rovers 0-1 Coventry City"
+        );
+        assert_eq!(detail.season_matches[1].result, "W");
         assert!(!detail.season_matches[0].is_non_league);
         assert!(detail.season_matches[1].is_non_league);
     }
