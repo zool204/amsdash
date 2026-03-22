@@ -39,12 +39,13 @@ use amsdash::detail_text::{
     f1_race_detail_max_lines, f1_sprint_qualifying_lines, match_event_lines, match_lineup_lines,
 };
 use amsdash::space_map::{
-    densify_track, iss_moving_east, orbit_display_points, orbit_segments, wrap_longitude,
+    densify_track, iss_moving_east, orbit_display_points, orbit_seam_points, orbit_segments,
+    wrap_longitude,
 };
 use amsdash::ui_helpers::{centered_rect, loading_bar, loading_status, pad_column, trim_label};
 
 const REFRESH_INTERVAL: Duration = Duration::from_secs(3600);
-const ISS_DETAIL_REFRESH_INTERVAL: Duration = Duration::from_secs(30);
+const ISS_DETAIL_REFRESH_INTERVAL: Duration = Duration::from_secs(10);
 const ISS_ORBIT_REFRESH_INTERVAL: Duration = Duration::from_secs(300);
 const TICK_RATE: Duration = Duration::from_millis(120);
 const TEAM_PREFETCH_CONCURRENCY: usize = 2;
@@ -3390,7 +3391,8 @@ fn render_space_detail_overlay(frame: &mut Frame<'_>, app: &App, area: Rect) {
     let moving_east = iss_moving_east(&dense_orbit_points);
     let arrow_label = if moving_east { ">>>" } else { "<<<" };
     let orbit_segments = orbit_segments(&dense_orbit_points);
-    let orbit_draw_points = orbit_display_points(&orbit_segments);
+    let mut orbit_draw_points = orbit_display_points(&orbit_segments);
+    orbit_draw_points.extend(orbit_seam_points(&dense_orbit_points));
     let map = Canvas::default()
         .block(
             Block::default()
@@ -3510,7 +3512,7 @@ fn render_space_detail_overlay(frame: &mut Frame<'_>, app: &App, area: Rect) {
         )),
         Line::from(vec![
             Span::styled("Live fix ", Style::default().fg(Color::DarkGray)),
-            Span::raw("every 30 seconds"),
+            Span::raw("every 10 seconds"),
         ]),
         Line::from(vec![
             Span::styled("Orbit path ", Style::default().fg(Color::DarkGray)),
@@ -3566,7 +3568,7 @@ fn render_space_detail_overlay(frame: &mut Frame<'_>, app: &App, area: Rect) {
         ]));
     } else {
         footer_lines.push(Line::from(Span::styled(
-            "The live marker refreshes every 30 seconds. The orbital path snapshot refreshes every 5 minutes.",
+            "The live marker refreshes every 10 seconds. The orbital path snapshot refreshes every 5 minutes.",
             Style::default().fg(Color::Gray),
         )));
     }

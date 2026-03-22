@@ -43,8 +43,7 @@ fn shortest_longitude_delta(start: f64, end: f64) -> f64 {
 
 pub fn orbit_segments(track: &[(f64, f64)]) -> Vec<((f64, f64), (f64, f64))> {
     let mut segments = Vec::new();
-    let boundary_inset = 179.4;
-    let edge_stub = 0.45;
+    let edge_lon = 179.95;
     for pair in track.windows(2) {
         let [start, end] = pair else {
             continue;
@@ -61,37 +60,21 @@ pub fn orbit_segments(track: &[(f64, f64)]) -> Vec<((f64, f64), (f64, f64))> {
         }
 
         if end_unwrapped > 180.0 {
-            let boundary_lon = boundary_inset;
+            let boundary_lon = edge_lon;
             let fraction = ((boundary_lon - start_lon) / delta_lon).clamp(0.0, 1.0);
             let boundary_lat = start_lat + (end_lat - start_lat) * fraction;
             segments.push(((start_lon, start_lat), (boundary_lon, boundary_lat)));
             segments.push((
-                (boundary_lon, boundary_lat),
-                (180.0 - edge_stub, boundary_lat),
-            ));
-            segments.push((
-                (-180.0 + edge_stub, boundary_lat),
-                (-boundary_inset, boundary_lat),
-            ));
-            segments.push((
-                (-boundary_inset, boundary_lat),
+                (-edge_lon, boundary_lat),
                 (wrap_longitude(end_unwrapped), end_lat),
             ));
         } else if end_unwrapped < -180.0 {
-            let boundary_lon = -boundary_inset;
+            let boundary_lon = -edge_lon;
             let fraction = ((boundary_lon - start_lon) / delta_lon).clamp(0.0, 1.0);
             let boundary_lat = start_lat + (end_lat - start_lat) * fraction;
             segments.push(((start_lon, start_lat), (boundary_lon, boundary_lat)));
             segments.push((
-                (boundary_lon, boundary_lat),
-                (-180.0 + edge_stub, boundary_lat),
-            ));
-            segments.push((
-                (180.0 - edge_stub, boundary_lat),
-                (boundary_inset, boundary_lat),
-            ));
-            segments.push((
-                (boundary_inset, boundary_lat),
+                (edge_lon, boundary_lat),
                 (wrap_longitude(end_unwrapped), end_lat),
             ));
         } else {
@@ -99,6 +82,42 @@ pub fn orbit_segments(track: &[(f64, f64)]) -> Vec<((f64, f64), (f64, f64))> {
         }
     }
     segments
+}
+
+pub fn orbit_seam_points(track: &[(f64, f64)]) -> Vec<(f64, f64)> {
+    let mut points = Vec::new();
+    let edge_lon = 179.95;
+    for pair in track.windows(2) {
+        let [start, end] = pair else {
+            continue;
+        };
+        let start_lon = wrap_longitude(start.0);
+        let start_lat = start.1.clamp(-89.5, 89.5);
+        let end_lat = end.1.clamp(-89.5, 89.5);
+        let delta_lon = shortest_longitude_delta(start_lon, end.0);
+        let end_unwrapped = start_lon + delta_lon;
+
+        if end_unwrapped > 180.0 {
+            let fraction = ((edge_lon - start_lon) / delta_lon).clamp(0.0, 1.0);
+            let boundary_lat = start_lat + (end_lat - start_lat) * fraction;
+            points.extend_from_slice(&[
+                (edge_lon, boundary_lat),
+                (180.0, boundary_lat),
+                (-180.0, boundary_lat),
+                (-edge_lon, boundary_lat),
+            ]);
+        } else if end_unwrapped < -180.0 {
+            let fraction = ((-edge_lon - start_lon) / delta_lon).clamp(0.0, 1.0);
+            let boundary_lat = start_lat + (end_lat - start_lat) * fraction;
+            points.extend_from_slice(&[
+                (-edge_lon, boundary_lat),
+                (-180.0, boundary_lat),
+                (180.0, boundary_lat),
+                (edge_lon, boundary_lat),
+            ]);
+        }
+    }
+    points
 }
 
 pub fn orbit_display_points(segments: &[((f64, f64), (f64, f64))]) -> Vec<(f64, f64)> {
@@ -144,7 +163,8 @@ pub fn wrap_longitude(longitude: f64) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::{
-        densify_track, iss_moving_east, orbit_display_points, orbit_segments, wrap_longitude,
+        densify_track, iss_moving_east, orbit_display_points, orbit_seam_points, orbit_segments,
+        wrap_longitude,
     };
 
     #[test]
@@ -165,12 +185,24 @@ mod tests {
     fn orbit_segments_split_dateline_crossings() {
         let segments = orbit_segments(&[(179.0, 5.0), (-179.0, 6.0)]);
         assert!(segments.len() > 1);
+        assert!(
+            segments
+                .iter()
+                .any(|(start, end)| { start.0.abs() > 179.9 || end.0.abs() > 179.9 })
+        );
     }
 
     #[test]
     fn orbit_display_points_expand_segments() {
         let points = orbit_display_points(&[((0.0, 0.0), (1.0, 1.0))]);
         assert!(points.len() > 2);
+    }
+
+    #[test]
+    fn orbit_seam_points_cover_both_edges() {
+        let points = orbit_seam_points(&[(179.0, 5.0), (-179.0, 6.0)]);
+        assert!(points.iter().any(|point| point.0 == 180.0));
+        assert!(points.iter().any(|point| point.0 == -180.0));
     }
 
     #[test]

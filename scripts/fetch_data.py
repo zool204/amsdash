@@ -1770,7 +1770,7 @@ def print_iss_live() -> None:
 
 
 def print_iss_orbit_from_timestamp(current_ts: int) -> None:
-    offsets = list(range(-1800, 1801, 120))
+    offsets = list(range(0, 5401, 120))
     timestamps = [current_ts + offset for offset in offsets]
     for index in range(0, len(timestamps), 24):
         chunk = timestamps[index : index + 24]
@@ -1783,7 +1783,11 @@ def print_iss_orbit_from_timestamp(current_ts: int) -> None:
             raise ValueError("unexpected ISS positions payload")
         for point in positions:
             print(
-                f"SPACEPOINT|{float(point.get('longitude') or 0.0):.4f}|{float(point.get('latitude') or 0.0):.4f}"
+                "SPACEPOINT|{timestamp}|{lon:.4f}|{lat:.4f}".format(
+                    timestamp=int(point.get("timestamp") or 0),
+                    lon=float(point.get("longitude") or 0.0),
+                    lat=float(point.get("latitude") or 0.0),
+                )
             )
 
 

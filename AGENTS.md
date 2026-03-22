@@ -95,7 +95,7 @@ The entrypoint and app loop live in [src/main.rs](/Users/andy/code/amsdash/src/m
 Important runtime constants:
 
 - `REFRESH_INTERVAL = 3600s`
-- `ISS_DETAIL_REFRESH_INTERVAL = 30s`
+- `ISS_DETAIL_REFRESH_INTERVAL = 10s`
 - `ISS_ORBIT_REFRESH_INTERVAL = 300s`
 - `TICK_RATE = 120ms`
 - `TEAM_PREFETCH_CONCURRENCY = 2`
@@ -127,7 +127,7 @@ This is important: do not collapse this back into a monolithic blocking refresh 
 The space detail overlay uses a split refresh model:
 
 - normal dashboard space feed: hourly with other feeds
-- ISS live marker / telemetry: every 30 seconds while the overlay is open
+- ISS live marker / telemetry: every 10 seconds while the overlay is open
 - ISS orbital path snapshot: every 5 minutes while the overlay is open
 
 This split is deliberate. The live marker needs to feel current, but the green path does not need to be regenerated every few seconds.

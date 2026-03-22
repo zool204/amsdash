@@ -629,6 +629,7 @@ pub(super) fn parse_space_telemetry(payload: &str) -> Result<SpaceData, String> 
     let mut data = SpaceData::default();
     data.headlines.clear();
     data.track_points.clear();
+    let mut orbit_points = Vec::new();
 
     for raw_line in payload.lines() {
         let line = raw_line.trim();
@@ -646,14 +647,27 @@ pub(super) fn parse_space_telemetry(payload: &str) -> Result<SpaceData, String> 
                 data.visibility = fields[6].to_string();
                 data.footprint_km = fields[7].parse().unwrap_or_default();
             }
+            "SPACEPOINT" if fields.len() >= 4 => {
+                let timestamp = fields[1].parse().unwrap_or_default();
+                let lon = fields[2].parse().unwrap_or_default();
+                let lat = fields[3].parse().unwrap_or_default();
+                orbit_points.push((timestamp, lon, lat));
+            }
             "SPACEPOINT" if fields.len() >= 3 => {
+                let sequence = orbit_points.len() as i64;
                 let lon = fields[1].parse().unwrap_or_default();
                 let lat = fields[2].parse().unwrap_or_default();
-                data.track_points.push((lon, lat));
+                orbit_points.push((sequence, lon, lat));
             }
             _ => {}
         }
     }
+
+    orbit_points.sort_by_key(|point| point.0);
+    data.track_points = orbit_points
+        .into_iter()
+        .map(|(_, lon, lat)| (lon, lat))
+        .collect();
 
     if data.timestamp_gmt == "Waiting for ISS telemetry" {
         Err("iss telemetry response was incomplete".to_string())
@@ -671,17 +685,27 @@ pub(super) fn parse_iss_orbit(payload: &str) -> Result<Vec<(f64, f64)>, String> 
             continue;
         }
         let fields: Vec<&str> = line.split('|').collect();
-        if fields.first().copied().unwrap_or_default() == "SPACEPOINT" && fields.len() >= 3 {
+        if fields.first().copied().unwrap_or_default() == "SPACEPOINT" && fields.len() >= 4 {
+            let timestamp = fields[1].parse().unwrap_or_default();
+            let lon = fields[2].parse().unwrap_or_default();
+            let lat = fields[3].parse().unwrap_or_default();
+            track_points.push((timestamp, lon, lat));
+        } else if fields.first().copied().unwrap_or_default() == "SPACEPOINT" && fields.len() >= 3 {
+            let sequence = track_points.len() as i64;
             let lon = fields[1].parse().unwrap_or_default();
             let lat = fields[2].parse().unwrap_or_default();
-            track_points.push((lon, lat));
+            track_points.push((sequence, lon, lat));
         }
     }
 
     if track_points.is_empty() {
         Err("iss orbit response was incomplete".to_string())
     } else {
-        Ok(track_points)
+        track_points.sort_by_key(|point| point.0);
+        Ok(track_points
+            .into_iter()
+            .map(|(_, lon, lat)| (lon, lat))
+            .collect())
     }
 }
 
@@ -762,6 +786,18 @@ SPACEPOINT|1.0|52.0\n";
 
         let points = parse_iss_orbit(payload).expect("iss orbit parsed");
         assert_eq!(points.len(), 2);
+        assert_eq!(points[1], (1.0, 52.0));
+    }
+
+    #[test]
+    fn parses_iss_orbit_points_sorted_by_timestamp() {
+        let payload = "\
+SPACEPOINT|200|1.0|52.0\n\
+SPACEPOINT|100|-0.1|51.5\n";
+
+        let points = parse_iss_orbit(payload).expect("iss orbit parsed");
+        assert_eq!(points.len(), 2);
+        assert_eq!(points[0], (-0.1, 51.5));
         assert_eq!(points[1], (1.0, 52.0));
     }
 }
