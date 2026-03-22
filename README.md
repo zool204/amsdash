@@ -123,10 +123,6 @@ Packaging notes:
 ## Screenshots
 
 ![Main dashboard](docs/media/dashboard-main.png)
-![Football team detail](docs/media/football-team-detail.png)
-![ISS detail view](docs/media/space-iss-detail.png)
-![Economy detail](docs/media/economy-detail.png)
-![F1 detail](docs/media/f1-detail.png)
 
 ## Demo
 
