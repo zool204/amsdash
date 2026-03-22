@@ -22,7 +22,7 @@ from pathlib import Path
 USER_AGENT = "amsdash/0.2 (+https://local.mac)"
 NEWS_FEED = "https://feeds.bbci.co.uk/news/rss.xml"
 BUSINESS_FEED = "https://feeds.bbci.co.uk/news/business/rss.xml"
-SPACE_NEWS_API = "https://api.spaceflightnewsapi.net/v4/articles/?limit=4"
+SPACE_NEWS_API = "https://api.spaceflightnewsapi.net/v4/articles/?limit=6"
 FOOTBALL_WEB_PAGES = "https://www.footballwebpages.co.uk"
 JOLPICA_BASE = "https://api.jolpi.ca/ergast/f1"
 ONS_INFLATION_BASE = "https://www.ons.gov.uk/economy/inflationandpriceindices/bulletins/consumerpriceinflation/{slug}"
@@ -285,7 +285,7 @@ def fetch_headlines() -> list[Headline]:
     headlines: list[Headline] = []
     try:
         feed = ET.fromstring(fetch_text(NEWS_FEED))
-        for item in feed.findall("./channel/item")[:8]:
+        for item in feed.findall("./channel/item")[:10]:
             headlines.append(
                 Headline(
                     title=safe(item.findtext("title", default="")),
@@ -310,7 +310,7 @@ def fetch_space_headlines() -> list[Headline]:
     headlines: list[Headline] = []
     try:
         payload = fetch_json(SPACE_NEWS_API)
-        for item in payload.get("results", [])[:4]:
+        for item in payload.get("results", [])[:6]:
             site = safe(item.get("news_site", ""))
             published = safe(item.get("published_at", ""))
             headlines.append(
@@ -638,17 +638,13 @@ def fetch_article_detail(link: str) -> tuple[str, str, str, str, str, list[str]]
 
     paragraphs: list[str] = []
     seen: set[str] = set()
-    for match in re.finditer(r'"text":"((?:\\.|[^"])*)"', html_text):
-        raw = match.group(1)
-        try:
-            text = json.loads(f'"{raw}"')
-        except json.JSONDecodeError:
-            continue
+
+    def maybe_add_paragraph(text: str) -> bool:
         cleaned = safe(text)
         if len(cleaned) < 70:
-            continue
+            return False
         if cleaned in seen:
-            continue
+            return False
         lowered = cleaned.lower()
         if any(
             noise in lowered
@@ -659,13 +655,30 @@ def fetch_article_detail(link: str) -> tuple[str, str, str, str, str, list[str]]
                 "follow bbc",
                 "more on this story",
                 "top stories",
+                "all rights reserved",
+                "read more:",
             )
         ):
-            continue
+            return False
         seen.add(cleaned)
         paragraphs.append(cleaned)
-        if len(paragraphs) == 5:
+        return True
+
+    for match in re.finditer(r'"text":"((?:\\.|[^"])*)"', html_text):
+        raw = match.group(1)
+        try:
+            text = json.loads(f'"{raw}"')
+        except json.JSONDecodeError:
+            continue
+        maybe_add_paragraph(text)
+        if len(paragraphs) == 8:
             break
+
+    if len(paragraphs) < 8:
+        for match in re.finditer(r"<p[^>]*>(.*?)</p>", html_text, flags=re.S | re.I):
+            maybe_add_paragraph(strip_tags(match.group(1)))
+            if len(paragraphs) == 8:
+                break
 
     if not paragraphs and summary:
         paragraphs.append(summary)

@@ -2255,17 +2255,7 @@ fn render_news(frame: &mut Frame<'_>, app: &App, area: Rect) {
                 Style::default().fg(Color::White)
             };
             ListItem::new(vec![
-                Line::from(vec![
-                    Span::styled(
-                        format!("{:>2}. ", index + 1),
-                        Style::default().fg(Color::DarkGray),
-                    ),
-                    Span::styled(headline.title.as_str(), style),
-                ]),
-                Line::from(Span::styled(
-                    trim_label(&headline.summary, inner.width as usize),
-                    Style::default().fg(Color::Gray),
-                )),
+                Line::from(Span::styled(headline.title.as_str(), style)),
                 Line::from(Span::styled(
                     trim_label(&headline.published, inner.width as usize),
                     Style::default().fg(Color::DarkGray),
@@ -2414,17 +2404,7 @@ fn render_space(frame: &mut Frame<'_>, app: &App, area: Rect) {
                 Style::default().fg(Color::White)
             };
             ListItem::new(vec![
-                Line::from(vec![
-                    Span::styled(
-                        format!("{:>2}. ", index + 1),
-                        Style::default().fg(Color::DarkGray),
-                    ),
-                    Span::styled(headline.title.as_str(), style),
-                ]),
-                Line::from(Span::styled(
-                    trim_label(&headline.summary, sections[1].width as usize),
-                    Style::default().fg(Color::Gray),
-                )),
+                Line::from(Span::styled(headline.title.as_str(), style)),
                 Line::from(Span::styled(
                     trim_label(&headline.published, sections[1].width as usize),
                     Style::default().fg(Color::DarkGray),
