@@ -175,6 +175,12 @@ impl F1BoardFocus {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum SpaceDeskFocus {
+    Iss,
+    News,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum FootballLeague {
     Auto,
     PremierLeague,
@@ -360,6 +366,7 @@ struct App {
     selected_team: usize,
     selected_news: usize,
     selected_space_news: usize,
+    space_desk_focus: SpaceDeskFocus,
     selected_economy: usize,
     selected_f1_driver: usize,
     selected_f1_constructor: usize,
@@ -436,6 +443,7 @@ impl App {
             selected_team: 0,
             selected_news: 0,
             selected_space_news: 0,
+            space_desk_focus: SpaceDeskFocus::Iss,
             selected_economy: 0,
             selected_f1_driver: 0,
             selected_f1_constructor: 0,
@@ -728,6 +736,9 @@ impl App {
         if self.selected_space_news >= self.dashboard.space.headlines.len() {
             self.selected_space_news = self.dashboard.space.headlines.len().saturating_sub(1);
         }
+        if self.dashboard.space.headlines.is_empty() {
+            self.space_desk_focus = SpaceDeskFocus::Iss;
+        }
         let economy_items = self.economy_items();
         if self.selected_economy >= economy_items.len() {
             self.selected_economy = economy_items.len().saturating_sub(1);
@@ -958,6 +969,15 @@ impl App {
             return;
         };
         self.spawn_article_detail_from(headline.link, headline.title);
+    }
+
+    fn open_space_detail(&mut self) {
+        self.view = View::SpaceDetail;
+        self.last_iss_refresh_started = None;
+        self.last_iss_orbit_refresh_started = None;
+        self.spawn_iss_refresh();
+        self.spawn_iss_orbit_refresh();
+        self.status = "ISS global map open. Press `b` or `Esc` to return.".to_string();
     }
 
     fn close_modal(&mut self) {
@@ -1335,11 +1355,28 @@ impl App {
 
     fn move_space_selection(&mut self, delta: isize) {
         if self.dashboard.space.headlines.is_empty() {
+            self.space_desk_focus = SpaceDeskFocus::Iss;
             return;
         }
-        let len = self.dashboard.space.headlines.len() as isize;
-        self.selected_space_news =
-            ((self.selected_space_news as isize + delta + len) % len) as usize;
+        match self.space_desk_focus {
+            SpaceDeskFocus::Iss => {
+                if delta > 0 {
+                    self.space_desk_focus = SpaceDeskFocus::News;
+                }
+            }
+            SpaceDeskFocus::News => {
+                let max_index = self.dashboard.space.headlines.len().saturating_sub(1);
+                if delta > 0 && self.selected_space_news < max_index {
+                    self.selected_space_news += 1;
+                } else if delta < 0 {
+                    if self.selected_space_news == 0 {
+                        self.space_desk_focus = SpaceDeskFocus::Iss;
+                    } else {
+                        self.selected_space_news -= 1;
+                    }
+                }
+            }
+        }
     }
 
     fn move_economy_selection(&mut self, delta: isize) {
@@ -1558,15 +1595,6 @@ impl App {
             .unwrap_or_else(|| "Economy".to_string())
     }
 
-    fn selected_space_title(&self) -> &str {
-        self.dashboard
-            .space
-            .headlines
-            .get(self.selected_space_news)
-            .map(|story| story.title.as_str())
-            .unwrap_or("Space")
-    }
-
     fn economy_items(&self) -> Vec<EconomySelection> {
         let mut items = Vec::new();
         for rate in &self.dashboard.economy.easy_access_isa {
@@ -1588,17 +1616,10 @@ impl App {
         match self.focus {
             Pane::Table => self.spawn_team_detail(),
             Pane::News => self.spawn_article_detail(),
-            Pane::Space => {
-                self.view = View::SpaceDetail;
-                self.last_iss_refresh_started = None;
-                self.last_iss_orbit_refresh_started = None;
-                self.spawn_iss_refresh();
-                self.spawn_iss_orbit_refresh();
-                self.status = format!(
-                    "Space detail open. Selected story: {}.",
-                    self.selected_space_title()
-                );
-            }
+            Pane::Space => match self.space_desk_focus {
+                SpaceDeskFocus::Iss => self.open_space_detail(),
+                SpaceDeskFocus::News => self.spawn_article_detail(),
+            },
             Pane::Economy => {
                 self.view = View::EconomyDetail;
                 self.economy_detail_scroll = self.selected_economy.saturating_sub(4);
@@ -1809,16 +1830,6 @@ fn run_app(
                                 app.move_team_detail_selection(-1);
                             }
                             KeyCode::Char('j') | KeyCode::Down
-                                if matches!(app.view, View::SpaceDetail) =>
-                            {
-                                app.move_space_selection(1);
-                            }
-                            KeyCode::Char('k') | KeyCode::Up
-                                if matches!(app.view, View::SpaceDetail) =>
-                            {
-                                app.move_space_selection(-1);
-                            }
-                            KeyCode::Char('j') | KeyCode::Down
                                 if matches!(app.view, View::EconomyDetail) =>
                             {
                                 app.move_economy_selection(1);
@@ -1862,9 +1873,6 @@ fn run_app(
                             }
                             KeyCode::Enter if matches!(app.view, View::TeamDetail) => {
                                 app.spawn_match_detail();
-                            }
-                            KeyCode::Enter if matches!(app.view, View::SpaceDetail) => {
-                                app.spawn_article_detail();
                             }
                             KeyCode::Enter if matches!(app.view, View::EconomyDetail) => {
                                 app.open_selected_economy_item();
@@ -1922,6 +1930,30 @@ fn render(frame: &mut Frame<'_>, app: &App) {
 fn cooldown_seconds(duration: Duration) -> u64 {
     let millis = duration.as_millis() as u64;
     millis.div_ceil(1000).max(1)
+}
+
+fn format_coordinate(value: f64, latitude: bool) -> String {
+    let hemisphere = if latitude {
+        if value >= 0.0 { "N" } else { "S" }
+    } else if value >= 0.0 {
+        "E"
+    } else {
+        "W"
+    };
+    format!("{:.2}° {}", value.abs(), hemisphere)
+}
+
+fn iss_direction_label(space: &SpaceData) -> &'static str {
+    let orbit_points = if space.track_points.is_empty() {
+        vec![(space.longitude, space.latitude)]
+    } else {
+        space.track_points.clone()
+    };
+    if iss_moving_east(&densify_track(&orbit_points)) {
+        ">>>"
+    } else {
+        "<<<"
+    }
 }
 
 fn render_dashboard(frame: &mut Frame<'_>, app: &App, area: Rect) {
@@ -2273,10 +2305,32 @@ fn render_space(frame: &mut Frame<'_>, app: &App, area: Rect) {
 
     let sections = Layout::default()
         .direction(Direction::Vertical)
-        .constraints([Constraint::Length(5), Constraint::Min(5)])
+        .constraints([Constraint::Length(8), Constraint::Min(6)])
         .split(inner);
 
     let space = &app.dashboard.space;
+    let iss_selected = app.focus == Pane::Space && app.space_desk_focus == SpaceDeskFocus::Iss;
+    let news_selected = app.focus == Pane::Space && app.space_desk_focus == SpaceDeskFocus::News;
+
+    let iss_block = Block::default()
+        .borders(Borders::ALL)
+        .border_type(BorderType::Rounded)
+        .title(" ISS Live ")
+        .border_style(Style::default().fg(if iss_selected {
+            Color::LightCyan
+        } else {
+            Color::Rgb(58, 84, 110)
+        }));
+    let iss_inner = iss_block.inner(sections[0]);
+    frame.render_widget(iss_block, sections[0]);
+
+    let direction_label =
+        if space.track_points.len() >= 2 && iss_moving_east(&densify_track(&space.track_points)) {
+            "eastbound"
+        } else {
+            "westbound"
+        };
+
     let header = Paragraph::new(vec![
         Line::from(vec![
             Span::styled("ISS ", Style::default().fg(Color::LightCyan)),
@@ -2306,13 +2360,39 @@ fn render_space(frame: &mut Frame<'_>, app: &App, area: Rect) {
             Span::styled("Footprint ", Style::default().fg(Color::DarkGray)),
             Span::raw(format!("{:.0} km", space.footprint_km)),
         ]),
+        Line::from(vec![
+            Span::styled("Direction ", Style::default().fg(Color::DarkGray)),
+            Span::raw(direction_label),
+            Span::raw("   "),
+            Span::styled("Track ", Style::default().fg(Color::DarkGray)),
+            Span::raw(if space.track_points.is_empty() {
+                "loading"
+            } else {
+                "ready"
+            }),
+        ]),
         Line::from(Span::styled(
-            "Enter for ISS map + space headlines",
-            Style::default().fg(Color::LightCyan),
+            "Press Enter for the larger ISS map with a telemetry side panel.",
+            Style::default()
+                .fg(if iss_selected {
+                    Color::Black
+                } else {
+                    Color::LightCyan
+                })
+                .bg(if iss_selected {
+                    Color::Rgb(114, 224, 219)
+                } else {
+                    Color::Reset
+                })
+                .add_modifier(if iss_selected {
+                    Modifier::BOLD
+                } else {
+                    Modifier::empty()
+                }),
         )),
     ])
     .wrap(Wrap { trim: true });
-    frame.render_widget(header, sections[0]);
+    frame.render_widget(header, iss_inner);
 
     let headline_items: Vec<ListItem> = space
         .headlines
@@ -2320,7 +2400,7 @@ fn render_space(frame: &mut Frame<'_>, app: &App, area: Rect) {
         .enumerate()
         .take(sections[1].height.saturating_sub(1) as usize)
         .map(|(index, headline)| {
-            let style = if index == app.selected_space_news {
+            let style = if news_selected && index == app.selected_space_news {
                 Style::default()
                     .fg(Color::Black)
                     .bg(Color::Rgb(114, 224, 219))
@@ -2350,9 +2430,14 @@ fn render_space(frame: &mut Frame<'_>, app: &App, area: Rect) {
     frame.render_widget(
         List::new(headline_items).block(
             Block::default()
-                .borders(Borders::TOP)
-                .border_style(Style::default().fg(Color::Rgb(40, 52, 69)))
-                .title(" Space News "),
+                .borders(Borders::ALL)
+                .border_type(BorderType::Rounded)
+                .title(" Space News ")
+                .border_style(Style::default().fg(if news_selected {
+                    Color::LightCyan
+                } else {
+                    Color::Rgb(58, 84, 110)
+                })),
         ),
         sections[1],
     );
@@ -3235,43 +3320,38 @@ fn render_news_detail_overlay(frame: &mut Frame<'_>, app: &App, area: Rect) {
 }
 
 fn render_space_detail_overlay(frame: &mut Frame<'_>, app: &App, area: Rect) {
-    let popup = centered_rect(90, 86, area);
+    let popup = centered_rect(94, 90, area);
     frame.render_widget(Clear, popup);
 
-    let block = overlay_block(" Space Desk ");
+    let block = overlay_block(" ISS Global View ");
     let inner = block.inner(popup);
     frame.render_widget(block, popup);
 
     let sections = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
-            Constraint::Length(4),
+            Constraint::Length(3),
             Constraint::Min(16),
             Constraint::Length(2),
         ])
         .split(inner);
 
     let space = &app.dashboard.space;
+    let direction_label = iss_direction_label(space);
     let header = Paragraph::new(vec![
         Line::from(vec![
             Span::styled("ISS fix ", Style::default().fg(Color::LightCyan)),
             Span::raw(space.timestamp_gmt.as_str()),
             Span::raw("   "),
-            Span::styled("Lat/Lon ", Style::default().fg(Color::DarkGray)),
-            Span::raw(format!("{:+.2} / {:+.2}", space.latitude, space.longitude)),
-        ]),
-        Line::from(vec![
-            Span::styled("Alt ", Style::default().fg(Color::DarkGray)),
-            Span::raw(format!("{:.0} km", space.altitude_km)),
-            Span::raw("   "),
-            Span::styled("Vel ", Style::default().fg(Color::DarkGray)),
-            Span::raw(format!("{:.0} km/h", space.velocity_kmh)),
-            Span::raw("   "),
-            Span::styled("Visibility ", Style::default().fg(Color::DarkGray)),
-            Span::styled(space.visibility.as_str(), Style::default().fg(Color::Yellow)),
+            Span::styled("Direction ", Style::default().fg(Color::DarkGray)),
+            Span::raw(if direction_label == ">>>" {
+                "eastbound"
+            } else {
+                "westbound"
+            }),
         ]),
         Line::from(Span::styled(
-            "The green line is sampled from recent and predicted ISS positions around the live fix. Select a headline below and press Enter for article detail.",
+            "The green line is sampled from recent and predicted ISS positions around the live fix. The side panel keeps the current telemetry and refresh cadence in view.",
             Style::default().fg(Color::Gray),
         )),
     ])
@@ -3280,7 +3360,7 @@ fn render_space_detail_overlay(frame: &mut Frame<'_>, app: &App, area: Rect) {
 
     let body = Layout::default()
         .direction(Direction::Horizontal)
-        .constraints([Constraint::Percentage(64), Constraint::Percentage(36)])
+        .constraints([Constraint::Percentage(72), Constraint::Percentage(28)])
         .split(sections[1]);
 
     let orbit_points = if space.track_points.is_empty() {
@@ -3356,38 +3436,93 @@ fn render_space_detail_overlay(frame: &mut Frame<'_>, app: &App, area: Rect) {
         });
     frame.render_widget(map, body[0]);
 
-    let items: Vec<ListItem> = space
-        .headlines
-        .iter()
-        .enumerate()
-        .take(body[1].height.saturating_sub(1) as usize)
-        .map(|(index, headline)| {
-            let style = if index == app.selected_space_news {
-                Style::default()
-                    .fg(Color::Black)
-                    .bg(Color::Rgb(114, 224, 219))
-                    .add_modifier(Modifier::BOLD)
+    let info_lines = vec![
+        Line::from(Span::styled(
+            "Current Telemetry",
+            Style::default()
+                .fg(Color::LightCyan)
+                .add_modifier(Modifier::BOLD),
+        )),
+        Line::from(""),
+        Line::from(vec![
+            Span::styled("Latitude ", Style::default().fg(Color::DarkGray)),
+            Span::raw(format_coordinate(space.latitude, true)),
+        ]),
+        Line::from(vec![
+            Span::styled("Longitude ", Style::default().fg(Color::DarkGray)),
+            Span::raw(format_coordinate(space.longitude, false)),
+        ]),
+        Line::from(vec![
+            Span::styled("Altitude ", Style::default().fg(Color::DarkGray)),
+            Span::raw(format!("{:.0} km", space.altitude_km)),
+        ]),
+        Line::from(vec![
+            Span::styled("Velocity ", Style::default().fg(Color::DarkGray)),
+            Span::raw(format!("{:.0} km/h", space.velocity_kmh)),
+        ]),
+        Line::from(vec![
+            Span::styled("Visibility ", Style::default().fg(Color::DarkGray)),
+            Span::styled(
+                space.visibility.as_str(),
+                Style::default().fg(Color::Yellow),
+            ),
+        ]),
+        Line::from(vec![
+            Span::styled("Footprint ", Style::default().fg(Color::DarkGray)),
+            Span::raw(format!("{:.0} km", space.footprint_km)),
+        ]),
+        Line::from(vec![
+            Span::styled("Direction ", Style::default().fg(Color::DarkGray)),
+            Span::raw(if moving_east {
+                "eastbound"
             } else {
-                Style::default().fg(Color::White)
-            };
-            ListItem::new(vec![
-                Line::from(Span::styled(
-                    trim_label(&headline.title, sections[2].width as usize),
-                    style,
-                )),
-                Line::from(Span::styled(
-                    trim_label(&headline.published, sections[2].width as usize),
-                    Style::default().fg(Color::DarkGray),
-                )),
-            ])
-        })
-        .collect();
+                "westbound"
+            }),
+        ]),
+        Line::from(vec![
+            Span::styled("Path samples ", Style::default().fg(Color::DarkGray)),
+            Span::raw(space.track_points.len().to_string()),
+        ]),
+        Line::from(""),
+        Line::from(Span::styled(
+            "Refresh Cadence",
+            Style::default()
+                .fg(Color::LightGreen)
+                .add_modifier(Modifier::BOLD),
+        )),
+        Line::from(vec![
+            Span::styled("Live fix ", Style::default().fg(Color::DarkGray)),
+            Span::raw("every 30 seconds"),
+        ]),
+        Line::from(vec![
+            Span::styled("Orbit path ", Style::default().fg(Color::DarkGray)),
+            Span::raw("every 5 minutes"),
+        ]),
+        Line::from(""),
+        Line::from(Span::styled(
+            "Map Key",
+            Style::default()
+                .fg(Color::Rgb(136, 180, 222))
+                .add_modifier(Modifier::BOLD),
+        )),
+        Line::from(Span::styled(
+            "Green track = sampled ground path around the current ISS fix.",
+            Style::default().fg(Color::Gray),
+        )),
+        Line::from(Span::styled(
+            format!(
+                "Red {} = current position and travel direction.",
+                arrow_label
+            ),
+            Style::default().fg(Color::Gray),
+        )),
+    ];
     frame.render_widget(
-        List::new(items).block(
+        Paragraph::new(info_lines).wrap(Wrap { trim: true }).block(
             Block::default()
                 .borders(Borders::ALL)
                 .border_type(BorderType::Rounded)
-                .title(" Space Headlines ")
+                .title(" ISS Telemetry ")
                 .border_style(Style::default().fg(Color::Rgb(58, 84, 110))),
         ),
         body[1],
@@ -3395,7 +3530,7 @@ fn render_space_detail_overlay(frame: &mut Frame<'_>, app: &App, area: Rect) {
 
     let mut footer_lines = vec![Line::from(Span::styled(
         format!(
-            "Track: sampled ISS ground path, red {} = direction of travel. `j` / `k` selects headlines, `Enter` opens story detail on top, `b` returns.",
+            "Track: sampled ISS ground path, red {} = direction of travel. Press `b` or `Esc` to return to the Space desk.",
             arrow_label
         ),
         Style::default().fg(Color::DarkGray),
