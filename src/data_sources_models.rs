@@ -129,6 +129,7 @@ pub struct LeagueSnapshot {
     pub slug: String,
     pub name: String,
     pub snapshot: String,
+    pub next_matchday: Option<String>,
     pub table: Vec<TeamTableRow>,
     pub matches: Vec<MatchSummary>,
 }
@@ -530,6 +531,7 @@ impl DashboardData {
                 slug: "championship".to_string(),
                 name: "Championship".to_string(),
                 snapshot: String::new(),
+                next_matchday: None,
                 table: Vec::new(),
                 matches: Vec::new(),
             }],

@@ -15,7 +15,7 @@ import urllib.request
 import xml.etree.ElementTree as ET
 from typing import Any
 from dataclasses import dataclass
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 
@@ -750,6 +750,23 @@ def fetch_league_overview(
     html_text = football_page(f"{league_slug}/{page_key}")
     snapshot = TODAY.strftime("%A %d %B %Y")
     return snapshot, parse_table_rows(html_text), parse_match_rows(html_text)
+
+
+def league_page_for(day: date) -> tuple[str, str]:
+    return day.strftime("%Y%m%d"), day.strftime("%A %d %B %Y")
+
+
+def find_next_league_matchday(league_slug: str, max_lookahead_days: int = 7) -> str:
+    for day_offset in range(1, max_lookahead_days + 1):
+        target_day = TODAY + timedelta(days=day_offset)
+        page_key, snapshot = league_page_for(target_day)
+        try:
+            html_text = football_page(f"{league_slug}/{page_key}")
+        except Exception:
+            return ""
+        if parse_match_rows(html_text):
+            return snapshot
+    return ""
 
 
 def detect_coventry_league() -> tuple[str, str]:
@@ -1500,6 +1517,7 @@ def print_football() -> None:
             str,
             str,
             str,
+            str,
             list[tuple[int, str, int, int, int, int, int, int, str]],
             list[tuple[str, str, str]],
         ]
@@ -1509,15 +1527,18 @@ def print_football() -> None:
 
     for league_slug, league_name in FOOTBALL_LEAGUES:
         snapshot, table_rows, matches = fetch_league_overview(league_slug)
-        league_payloads.append((league_slug, league_name, snapshot, table_rows, matches))
+        next_matchday = find_next_league_matchday(league_slug) if not matches else ""
+        league_payloads.append((league_slug, league_name, snapshot, next_matchday, table_rows, matches))
         if any(row[1].lower() == "coventry city" for row in table_rows):
             current_league_slug = league_slug
             current_league_name = league_name
 
     print(f"LEAGUECURRENT|{safe(current_league_slug)}|{safe(current_league_name)}")
-    for league_slug, league_name, snapshot, table_rows, matches in league_payloads:
+    for league_slug, league_name, snapshot, next_matchday, table_rows, matches in league_payloads:
         print(f"LEAGUE|{safe(league_slug)}|{safe(league_name)}")
         print(f"FOOTDATE|{safe(league_slug)}|{safe(snapshot)}")
+        if next_matchday:
+            print(f"FOOTNEXT|{safe(league_slug)}|{safe(next_matchday)}")
         for row in table_rows:
             print(
                 "TABLE|{league}|{rank}|{team}|{played}|{won}|{drawn}|{lost}|{gd}|{points}|{slug}".format(

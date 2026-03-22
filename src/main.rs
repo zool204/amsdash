@@ -675,6 +675,11 @@ impl App {
             .or(self.dashboard.football_snapshot.as_deref())
     }
 
+    fn active_next_matchday(&self) -> Option<&str> {
+        self.active_league()
+            .and_then(|league| league.next_matchday.as_deref())
+    }
+
     fn active_market_cards(&self) -> &[StockCard] {
         self.dashboard
             .market_cache
@@ -2563,7 +2568,7 @@ fn render_scores(frame: &mut Frame<'_>, app: &App, area: Rect) {
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
-    if !app.football_loaded || app.active_matches().is_empty() {
+    if !app.football_loaded {
         frame.render_widget(
             Paragraph::new(vec![
                 Line::from(Span::styled(
@@ -2580,6 +2585,39 @@ fn render_scores(frame: &mut Frame<'_>, app: &App, area: Rect) {
                     "Fixtures and live scores will appear here as soon as the league bundle lands.",
                     Style::default().fg(Color::Gray),
                 )),
+            ])
+            .alignment(Alignment::Center)
+            .wrap(Wrap { trim: true }),
+            inner,
+        );
+        return;
+    }
+
+    if app.active_matches().is_empty() {
+        let league_name = app.active_league_name();
+        let snapshot = app.active_football_snapshot().unwrap_or("today");
+        let detail_line = if let Some(next_matchday) = app.active_next_matchday() {
+            format!(
+                "The league bundle loaded successfully. Next {} matchday found on {}.",
+                league_name, next_matchday
+            )
+        } else {
+            "The league bundle loaded successfully, but there are no matches to show right now."
+                .to_string()
+        };
+        frame.render_widget(
+            Paragraph::new(vec![
+                Line::from(Span::styled(
+                    "Idle",
+                    Style::default()
+                        .fg(Color::LightGreen)
+                        .add_modifier(Modifier::BOLD),
+                )),
+                Line::from(Span::raw(format!(
+                    "No {} fixtures or results found for {}",
+                    league_name, snapshot
+                ))),
+                Line::from(Span::styled(detail_line, Style::default().fg(Color::Gray))),
             ])
             .alignment(Alignment::Center)
             .wrap(Wrap { trim: true }),

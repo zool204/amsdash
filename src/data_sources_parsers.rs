@@ -94,6 +94,10 @@ pub(super) fn parse_football_feed(payload: &str) -> Result<FootballData, String>
                 league_snapshot_mut(&mut leagues, fields[1], fields[1]).snapshot =
                     fields[2].to_string();
             }
+            "FOOTNEXT" if fields.len() >= 3 => {
+                league_snapshot_mut(&mut leagues, fields[1], fields[1]).next_matchday =
+                    (!fields[2].is_empty()).then(|| fields[2].to_string());
+            }
             "TABLE" if fields.len() >= 11 => {
                 league_snapshot_mut(&mut leagues, fields[1], fields[1])
                     .table
@@ -436,6 +440,7 @@ fn league_snapshot_mut<'a>(
         slug: slug.to_string(),
         name: name.to_string(),
         snapshot: String::new(),
+        next_matchday: None,
         table: Vec::new(),
         matches: Vec::new(),
     });
